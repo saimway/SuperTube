@@ -134,11 +134,11 @@ internal fun isRecentHomeSuggestion(
     video: Video,
     now: Long,
 ): Boolean {
+    val age = now - video.timestamp
+    if (video.timestamp > 0L && age in 0..HOME_MAX_SUGGESTION_AGE_MS) return true
+
     val text = video.uploadDate.lowercase()
     if (text.isBlank() || text == "unknown") return video.isLive
-
-    val age = now - video.timestamp
-    if (age in 0..HOME_MAX_SUGGESTION_AGE_MS) return true
 
     val value = text.filter { it.isDigit() }.toIntOrNull() ?: 1
     return when {

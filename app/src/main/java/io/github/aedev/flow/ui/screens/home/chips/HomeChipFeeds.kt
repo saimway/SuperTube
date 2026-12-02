@@ -362,7 +362,11 @@ class HomeChipFeeds
             val brain = FlowNeuroEngine.getBrainSnapshot()
             val known =
                 buildSet {
-                    viewHistory.getRecentVideoHistory(HomeChipParams.HISTORY_LOOKBACK, includeShorts = true).mapTo(this) { it.channelId }
+                    viewHistory
+                        .getRecentVideoHistory(HomeChipParams.HISTORY_LOOKBACK, includeShorts = true)
+                        .asSequence()
+                        .filter { it.progressPercentage >= 15f }
+                        .mapTo(this) { it.channelId }
                     addAll(userSubs())
                     addAll(brain.blockedChannels)
                     addAll(brain.suppressedChannels.keys)

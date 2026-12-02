@@ -64,13 +64,13 @@ class HomeFeedSources
         private val savedSeedCooldown = ConcurrentHashMap<String, Long>()
 
         suspend fun historySeedInputs(): List<GraphSeedInput> =
-            graphSeedInputsFromHistory(viewHistory.getRecentVideoHistory(HISTORY_SEED_MAX, includeShorts = false))
+            graphSeedInputsFromHistory(viewHistory.getRecentVideoHistory(HISTORY_SEED_MAX * 3, includeShorts = false))
                 .withoutDisliked()
 
         internal suspend fun gatherSavedSeedSources(): SavedSeedSources {
             val historySeeds =
                 runCatching {
-                    graphSeedInputsFromHistory(viewHistory.getRecentVideoHistory(HISTORY_SEED_MAX, includeShorts = false))
+                    graphSeedInputsFromHistory(viewHistory.getRecentVideoHistory(HISTORY_SEED_MAX * 3, includeShorts = false))
                         .withoutDisliked()
                 }.getOrElse { emptyList() }
             return SavedSeedSources(historySeeds, likedSeedInputs(), playlistSeedInputs().withoutDisliked())

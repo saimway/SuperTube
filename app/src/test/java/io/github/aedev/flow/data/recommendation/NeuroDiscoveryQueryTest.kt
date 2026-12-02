@@ -68,4 +68,27 @@ class NeuroDiscoveryQueryTest {
         assertThat(discovery.enclosingPhrase("elit", brain)).isEqualTo("elit gen")
         assertThat(discovery.enclosingPhrase("pixel", brain)).isNull()
     }
+
+    @Test
+    fun `sanitizeQuery keeps year for trending queries only when allowYear is true`() {
+        assertThat(discovery.sanitizeQuery("ai news 2026", allowYear = true)).isEqualTo("ai news 2026")
+        assertThat(discovery.sanitizeQuery("ai news 2026", allowYear = false)).isEqualTo("ai news")
+    }
+
+    @Test
+    fun `shorts discovery omits long-form format queries`() {
+        val brain =
+            UserBrain(
+                totalInteractions = 100,
+                globalVector = ContentVector(topics = mapOf("cooking" to 0.8, "guitar" to 0.7)),
+                shortsVector = ContentVector(topics = mapOf("origami" to 0.9)),
+            )
+
+        val shortsQueries =
+            discovery.generateQueries(brain, forShorts = true) {
+                FlowPersona.EXPLORER
+            }
+
+        assertThat(shortsQueries.none { it.strategy == QueryStrategy.FORMAT_DRIVEN }).isTrue()
+    }
 }

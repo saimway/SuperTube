@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,6 +44,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import io.github.aedev.flow.R
 import io.github.aedev.flow.data.model.Video
 import io.github.aedev.flow.data.shorts.queue.ShortsQueueSource
+import io.github.aedev.flow.player.GlobalPlayerState
+import io.github.aedev.flow.player.MiniPlayerExpansionState
 import io.github.aedev.flow.ui.TabScrollEventBus
 import io.github.aedev.flow.ui.components.FeedGridLayout
 import io.github.aedev.flow.ui.components.shared.FeedGridSkeleton
@@ -126,9 +129,11 @@ internal fun HomeFeedEffects(
             }
     }
 
-    // Viewport impressions, counted per card while Home is resumed (#1565).
+    // Viewport impressions, counted per card while Home is resumed and not covered by the expanded player (#1565).
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(gridState, lifecycleOwner) {
+    val playerExpansionState by GlobalPlayerState.miniPlayerExpansionState.collectAsState()
+    LaunchedEffect(gridState, lifecycleOwner, playerExpansionState) {
+        if (playerExpansionState == MiniPlayerExpansionState.EXPANDED) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val dwell = ImpressionDwell()
             snapshotFlow { gridState.layoutInfo.halfVisibleKeys() }

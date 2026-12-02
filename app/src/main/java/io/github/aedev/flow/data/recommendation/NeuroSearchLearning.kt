@@ -28,15 +28,16 @@ internal object NeuroSearchLearning {
             "4k", "8k", "2k", "1080p", "720p", "1440p", "2160p",
             "60fps", "120fps", "240fps", "hdr", "hdr10", "hdr10+", "dolby", "vision", "uhd",
             "ultra", "hd", "video", "videos", "clip", "clips", "footage", "sample", "demo",
-            "test", "testing", "check", "checker", "benchmark",
+            "test", "testing", "check", "checker", "benchmark", "playback", "buffering", "bitrate",
             "wifi", "internet", "speed", "bandwidth", "network", "connection", "latency", "ping",
             "screen", "display", "oled", "amoled", "lcd", "burn", "dead", "hz", "fps", "refresh", "rate",
-            "speaker", "speakers", "mic", "microphone", "left", "right",
+            "speaker", "speakers", "audio", "sound", "mic", "microphone", "left", "right",
         )
     private val UtilityTriggerTokens =
         setOf(
             "4k", "8k", "2k", "1080p", "2160p", "60fps", "120fps", "240fps", "hdr", "hdr10",
-            "uhd", "test", "testing", "wifi", "speed", "bandwidth", "latency", "ping", "oled", "amoled",
+            "uhd", "test", "testing", "wifi", "speed", "bandwidth", "latency", "ping", "oled",
+            "amoled", "benchmark", "bitrate", "buffering",
         )
 
     /** Hardware/connection/resolution test searches (e.g. "4k video", "wifi speed test") should never steer taste. */

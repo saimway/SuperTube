@@ -269,6 +269,14 @@ class NeuroLearningFixesTest {
     }
 
     @Test
+    fun `utility bitrate buffering and audio check queries are ignored without blocking reviews`() {
+        assertThat(NeuroSearchLearning.isUtilityTestQuery("4k bitrate check")).isTrue()
+        assertThat(NeuroSearchLearning.isUtilityTestQuery("speaker sound check")).isTrue()
+        assertThat(NeuroSearchLearning.isUtilityTestQuery("buffering benchmark 60fps")).isTrue()
+        assertThat(NeuroSearchLearning.isUtilityTestQuery("4k oled tv review")).isFalse()
+    }
+
+    @Test
     fun `repeated avoidance of unwanted language penalizes and excludes that language`() {
         val now = 1_700_000_000_000L
         var penalties = NeuroLanguages.recordLanguageAvoidance(emptyMap(), "bn", primaryProfile = "en", now = now, weight = 3)

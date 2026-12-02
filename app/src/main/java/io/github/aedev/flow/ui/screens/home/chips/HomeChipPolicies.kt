@@ -171,7 +171,7 @@ internal fun watchAgain(
 ): List<VideoHistoryEntry> =
     history
         .asSequence()
-        .filter { !it.isShort && !it.isLocal && it.duration > 0L && it.videoId !in disliked }
+        .filter { !it.isShort && !it.isLocal && it.duration > 0L && it.progressPercentage >= 20f && it.videoId !in disliked }
         .filter { now - it.timestamp >= HomeChipParams.WATCHED_SKIP_RECENT_MS }
         .sortedByDescending { entry ->
             val repeat = (((rewatches[entry.videoId] ?: 1) - 1) / 3.0).coerceIn(0.0, 1.0)

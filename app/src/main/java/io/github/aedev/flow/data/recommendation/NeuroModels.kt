@@ -242,6 +242,7 @@ data class SessionIntent(
     val activeCravingTopic: String? = null,
     val cravingIntensity: Float = 0.0f,
     val discoveryBias: Float = 0.0f,
+    val shortsConsecutiveSkips: Int = 0,
 )
 
 data class RejectionSignal(
@@ -402,5 +403,24 @@ internal data class ScoringParams(
             neighbours.getOrPut(b) { HashMap() }[a] = weight
         }
         neighbours
+    }
+
+    /** Prepared negative channel vectors built once per rank() instead of per candidate. */
+    val preparedNegativeVectors: List<NeuroVectorMath.PreparedVector> by lazy {
+        val negatives = brain.channelScores.filterValues { it < NeuroScoring.NOT_INTERESTED_CHANNEL_FLOOR }.keys
+        if (negatives.isEmpty()) {
+            emptyList()
+        } else {
+            negatives.mapNotNull { chId ->
+                brain.channelTopicProfiles[chId]?.takeIf { it.isNotEmpty() }?.let {
+                    NeuroVectorMath.PreparedVector(ContentVector(topics = it))
+                }
+            }
+        }
+    }
+
+    /** Per-channel recent high-completion watch boosts pre-aggregated once per rank(). */
+    val watchHistoryChannelBoosts: Map<String, Double> by lazy {
+        NeuroScoring.precomputeWatchHistoryChannelBoosts(watchHistory, now)
     }
 }
