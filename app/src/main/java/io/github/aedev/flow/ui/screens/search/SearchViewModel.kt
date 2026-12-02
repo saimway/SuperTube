@@ -125,12 +125,15 @@ class SearchViewModel
             _uiState.value = SearchUiState(query = query, filters = filters)
             _searchKey.value = SearchKey(query, filters)
 
-            // A typed search is the most explicit interest statement the user makes.
+            // A typed search is the most explicit interest statement the user makes, while still
+            // respecting paused search history.
             val normalized = query.trim().lowercase()
             if (normalized != lastSignaledQuery) {
                 lastSignaledQuery = normalized
                 viewModelScope.launch {
-                    runCatching { FlowNeuroEngine.onSearchQuery(context, query) }
+                    if (searchHistory.isSearchHistoryEnabled()) {
+                        runCatching { FlowNeuroEngine.onSearchQuery(context, query) }
+                    }
                     videoStats.onSearch(query.takeIf { searchHistory.isSearchHistoryEnabled() })
                 }
             }

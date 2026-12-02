@@ -73,7 +73,8 @@ class ShortsFeedRepository
                 FlowNeuroEngine.initialize(context)
                 lock.withLock {
                     val existing = pager
-                    if (seedVideoId == null && existing != null && !isForcedFresh && System.currentTimeMillis() - openedAtMillis < FEED_TTL_MS) {
+                    val freshWindow = System.currentTimeMillis() - openedAtMillis < FEED_TTL_MS
+                    if (seedVideoId == null && existing != null && !isForcedFresh && freshWindow) {
                         val page = existing.nextPage()
                         if (page.isNotEmpty()) return@withLock page
                     }
@@ -160,8 +161,11 @@ class ShortsFeedRepository
             title: String,
             channelName: String,
         ): Boolean {
-            if (channelId.isNotBlank() && channelId in excludedChannelIds()) return true
-            return blockedTextMatcher()(title, channelName)
+            val exclusions = feedExclusions()
+            if (channelId.isNotBlank() && (channelId in exclusions.blockedChannelIds || channelId in exclusions.suppressedChannelIds)) {
+                return true
+            }
+            return exclusions.blockedText(title, channelName) || exclusions.avoidedLanguage(title, channelName)
         }
 
         private fun saveReserve(pager: ShortsFeedPager) {
@@ -184,14 +188,8 @@ class ShortsFeedRepository
                     }
             }.getOrElse { emptyList() }
 
-        private suspend fun excludedChannelIds(): Set<String> =
-            runCatching { FlowNeuroEngine.getExcludedChannelIds() }.getOrDefault(emptySet())
-
         private suspend fun feedExclusions(): FeedExclusions =
             runCatching { FlowNeuroEngine.feedExclusions() }.getOrDefault(FeedExclusions.NONE)
-
-        private suspend fun blockedTextMatcher(): (String, String) -> Boolean =
-            runCatching { FlowNeuroEngine.blockedContentMatcher() }.getOrElse { { _, _ -> false } }
 
         private suspend fun watchedReelIds(): Set<String> {
             if (!playerPreferences.hideWatchedShorts.first()) return emptySet()
@@ -207,8 +205,10 @@ class ShortsFeedRepository
 
                 override suspend fun discoveryQueries(resetDepth: Boolean): List<String> =
                     runCatching {
-                        val queries = FlowNeuroEngine.generateDiscoveryQueries(resetDepth)
-                        if (resetDepth) queries.shuffled() else queries
+                        FlowNeuroEngine.generateDiscoveryQueries(
+                            resetDepth = resetDepth,
+                            forShorts = true,
+                        )
                     }.getOrDefault(emptyList())
 
                 override suspend fun selectSeeds(
@@ -240,23 +240,28 @@ class ShortsFeedRepository
                 }
 
                 override suspend fun filters(): ShortsFeedFilters {
-                    val brain = runCatching { FlowNeuroEngine.getBrainSnapshot() }.getOrNull()
+                    val exclusions = feedExclusions()
                     return ShortsFeedFilters(
                         watchedIds = watchedReelIds(),
                         seenIds = runCatching { FlowNeuroEngine.getRecentlySeenShorts() }.getOrDefault(emptySet()),
-                        suppressedIds = brain?.suppressedVideoIds?.keys.orEmpty(),
-                        excludedChannelIds = excludedChannelIds(),
-                        isBlockedText = blockedTextMatcher(),
+                        suppressedIds = exclusions.suppressedVideoIds,
+                        excludedChannelIds = exclusions.blockedChannelIds + exclusions.suppressedChannelIds,
+                        isBlockedText = exclusions.blockedText,
+                        isAvoidedLanguage = exclusions.avoidedLanguage,
                     )
                 }
 
                 override suspend fun seedInputs(): List<ShortsSeedInput> {
-                    val history = runCatching { viewHistory.getVideoHistoryFlow().first() }.getOrDefault(emptyList()).filter { it.isShort }
+                    val dislikedIds = runCatching { likedVideosRepository.dislikedVideoIds() }.getOrDefault(emptySet())
+                    val history =
+                        runCatching { viewHistory.getVideoHistoryFlow().first() }
+                            .getOrDefault(emptyList())
+                            .filter { it.isShort && it.videoId !in dislikedIds }
                     val reelIds = history.mapTo(HashSet()) { it.videoId }
                     val liked =
                         runCatching { likedVideosRepository.getLikedVideosFlow().first() }
                             .getOrDefault(emptyList())
-                            .filter { it.videoId in reelIds }
+                            .filter { it.videoId in reelIds && it.videoId !in dislikedIds }
                             .map {
                                 ShortsSeedInput(
                                     it.videoId,
@@ -271,6 +276,7 @@ class ShortsFeedRepository
                     val saved =
                         runCatching { playlistRepository.getSavedShortsFlow().first() }
                             .getOrDefault(emptyList())
+                            .filter { it.id !in dislikedIds }
                             .map { ShortsSeedInput(it.id, it.channelId, ShortsSeedSource.SAVED, it.timestamp) }
                     val watched =
                         history

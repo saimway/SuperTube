@@ -83,4 +83,20 @@ class ShortsFeedQuotasTest {
             )
         assertEquals(0, shortsFeedQuotas(0, profile).values.sum())
     }
+
+    @Test
+    fun `shorts feed quotas fatigue dial activates on shorts-specific consecutive skips`() {
+        val profile =
+            ShortsFeedProfile(
+                subscribedChannelIds = setOf("UCa"),
+                isColdStart = false,
+                sessionIntent = SessionIntent(shortsConsecutiveSkips = 3),
+            )
+        val quotas = shortsFeedQuotas(16, profile)
+
+        assertEquals(0, quotas[ShortsFeedLane.SUBSCRIPTIONS])
+        assertEquals(5, quotas[ShortsFeedLane.DISCOVERY])
+        assertEquals(5, quotas[ShortsFeedLane.RELATED])
+        assertEquals(16, quotas.values.sum())
+    }
 }

@@ -54,6 +54,7 @@ internal fun ShortsReelPlaybackEffects(
     val context = LocalContext.current
     val ownershipGeneration by playerPool.ownershipGeneration.collectAsState()
     val latestSheetOpen by rememberUpdatedState(sheetOpen)
+    val currentShort by rememberUpdatedState(short)
 
     LaunchedEffect(isActive, settings.playbackSpeed) {
         if (isActive) playerPool.setBasePlaybackSpeed(settings.playbackSpeed)
@@ -105,7 +106,7 @@ internal fun ShortsReelPlaybackEffects(
     ) {
         if (sessionState.hasRecordedWatched) return
         sessionState.hasRecordedWatched = true
-        viewModel.recordShortWatched(short, positionMs, durationMs)
+        viewModel.recordShortWatched(currentShort, positionMs, durationMs)
     }
 
     fun recordProgress(
@@ -115,22 +116,24 @@ internal fun ShortsReelPlaybackEffects(
         if (sessionState.hasRecordedWatched) return
         sessionState.hasTouchedHistory = true
         sessionState.lastProgressSavedAt = positionMs
-        viewModel.recordShortProgress(short, positionMs, durationMs)
+        viewModel.recordShortProgress(currentShort, positionMs, durationMs)
     }
 
     // Swiped away before the terminal watch fired: the abandonment is the engine's negative evidence.
     DisposableEffect(short.id, isActive) {
         val activeSinceMs = if (isActive) SystemClock.elapsedRealtime() else 0L
         onDispose {
-            val position = pageState.currentPosition
+            val livePos = playerPool.ownedPlayer(pageIndex, short.id)?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            val position = maxOf(pageState.currentPosition, livePos)
             val visibleMs =
                 if (isActive && activeSinceMs > 0L) (SystemClock.elapsedRealtime() - activeSinceMs).coerceAtLeast(0L) else 0L
             val abandonedVisibly =
                 pageState.hasStartedPlaying || position >= ABANDON_POSITION_MS || visibleMs >= INSTANT_SKIP_VISIBLE_MS
             if (isActive && !sessionState.hasRecordedWatched && abandonedVisibly) {
                 val recordedPosition = if (position > 0L) position else visibleMs.coerceAtMost(ABANDON_POSITION_MS)
-                viewModel.recordShortProgress(short, recordedPosition, pageState.duration)
-                viewModel.recordShortAbandoned(short, recordedPosition, pageState.duration)
+                val latest = currentShort
+                viewModel.recordShortProgress(latest, recordedPosition, pageState.duration)
+                viewModel.recordShortAbandoned(latest, recordedPosition, pageState.duration)
             }
         }
     }
@@ -221,7 +224,7 @@ internal fun ShortsReelPlaybackEffects(
 
                 if (!sessionState.hasReportedDwell && (position >= DWELL_SEED_MS || (duration > 0L && position >= (duration * 0.6f)))) {
                     sessionState.hasReportedDwell = true
-                    viewModel.onReelDwelled(short, position, duration)
+                    viewModel.onReelDwelled(currentShort, position, duration)
                 }
 
                 if (settings.playbackMode == SHORTS_PLAYBACK_AUTO_INTERVAL && !autoAdvanceState.hasAutoAdvanced) {

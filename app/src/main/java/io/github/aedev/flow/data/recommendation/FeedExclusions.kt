@@ -17,8 +17,8 @@ class FeedExclusions(
     val suppressedVideoIds: Set<String> = emptySet(),
     val blockedChannelIds: Set<String> = emptySet(),
     val suppressedChannelIds: Set<String> = emptySet(),
-    private val blockedText: (title: String, channelName: String) -> Boolean = { _, _ -> false },
-    private val avoidedLanguage: (title: String, channelName: String) -> Boolean = { _, _ -> false },
+    val blockedText: (title: String, channelName: String) -> Boolean = { _, _ -> false },
+    val avoidedLanguage: (title: String, channelName: String) -> Boolean = { _, _ -> false },
 ) {
     val isEmpty: Boolean
         get() = suppressedVideoIds.isEmpty() && blockedChannelIds.isEmpty() && suppressedChannelIds.isEmpty()

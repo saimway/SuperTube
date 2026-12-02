@@ -91,4 +91,33 @@ class ShortsFeedAssemblyTest {
         assertEquals(listOf("new"), assembly.page.map { it.short.id })
         assertFalse("old" in assembly.page.map { it.short.id })
     }
+
+    @Test
+    fun `reels in an avoided language are dropped and consumed`() {
+        val pools =
+            mapOf(
+                lane(
+                    ShortsFeedLane.EXPLORE,
+                    reel("bn1").copy(title = "তুমি আমার"),
+                    reel("en1").copy(title = "Acoustic fingerstyle"),
+                ),
+            )
+        val filters =
+            ShortsFeedFilters(
+                isAvoidedLanguage = { title, _ -> title.contains("তুমি") },
+            )
+
+        val assembly =
+            assembleShortsPage(
+                pools,
+                quotas,
+                targetSize = 2,
+                filters = filters,
+                usedIds = emptySet(),
+                recentChannels = emptyList(),
+            )
+
+        assertEquals(listOf("en1"), assembly.page.map { it.short.id })
+        assertTrue("bn1" in assembly.consumed)
+    }
 }

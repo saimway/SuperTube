@@ -44,8 +44,8 @@ internal fun shortsFeedQuotas(
     var subscriptionsShare = baseShares.subscriptions
 
     // Dynamic modulation via SessionIntent
-    // 1. Fatigue Dial: consecutiveSkips >= 3
-    if (sessionIntent.consecutiveSkips >= 3) {
+    // 1. Fatigue Dial: >= 3 skips triggers extra discovery exploration
+    if (sessionIntent.shortsConsecutiveSkips >= 3 || sessionIntent.consecutiveSkips >= 3) {
         val fatigueShift =
             if (subscriptionsShare > 0.0) {
                 minOf(0.15, subscriptionsShare)

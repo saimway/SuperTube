@@ -36,6 +36,7 @@ import io.github.aedev.flow.data.shorts.queue.ShortsQueueChange
 import io.github.aedev.flow.data.shorts.queue.ShortsQueueController
 import io.github.aedev.flow.data.shorts.queue.ShortsQueueLoaderFactory
 import io.github.aedev.flow.data.shorts.queue.ShortsQueueSource
+import io.github.aedev.flow.data.shorts.queue.isAlgorithmicFeed
 import io.github.aedev.flow.data.shorts.queue.openAtVideoId
 import io.github.aedev.flow.data.stats.LedgerAction
 import io.github.aedev.flow.data.stats.VideoStatsRecorder
@@ -117,6 +118,7 @@ class ShortsViewModel
         )
 
         private val recentShortSwipes = ArrayDeque<ShortSwipeRecord>()
+        private val dwelledReelIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
         private val _snackbarMessage = MutableStateFlow<String?>(null)
         val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -536,7 +538,7 @@ class ShortsViewModel
             positionMs: Long,
             durationMs: Long,
         ) {
-            val isSkip = positionMs < 2500L
+            val isSkip = positionMs < 2500L && (durationMs <= 0L || positionMs < durationMs * 0.30)
             synchronized(recentShortSwipes) {
                 recentShortSwipes.addLast(ShortSwipeRecord(short.id, positionMs, isSkip))
                 while (recentShortSwipes.size > 10) {
@@ -577,13 +579,17 @@ class ShortsViewModel
                 synchronized(recentShortSwipes) {
                     recentShortSwipes.takeLast(5).count { it.isSkip }
                 }
-            val isTopicStopping = rapidSkips >= 2
+            val safeDurationMs = if (durationMs > 0L) durationMs else short.durationMs
+            val isTopicStopping = rapidSkips >= 2 && (positionMs >= 8000L || (safeDurationMs > 0L && positionMs >= safeDurationMs * 0.60f))
             synchronized(recentShortSwipes) {
                 recentShortSwipes.addLast(ShortSwipeRecord(short.id, positionMs, isSkip = false))
                 while (recentShortSwipes.size > 10) {
                     recentShortSwipes.removeFirst()
                 }
             }
+
+            val shouldRecordDwell = dwelledReelIds.add(short.id)
+            if (dwelledReelIds.size > 200) dwelledReelIds.clear()
 
             viewModelScope.launch(PerformanceDispatcher.diskIO) {
                 val video = short.toVideo()
@@ -594,7 +600,10 @@ class ShortsViewModel
                 runCatching {
                     FlowNeuroEngine.onVideoInteraction(video.copy(isShort = true), signal.interaction, percentWatched = signal.percent)
                     FlowNeuroEngine.recordSeenShorts(listOf(video.id))
-                    FlowNeuroEngine.onShortDwell(short, positionMs, isTopicStopping)
+                    // Avoid triple-counting into sessionTopicHistory/shortsVector when onReelDwelled already ran for this reel.
+                    if (shouldRecordDwell) {
+                        FlowNeuroEngine.onShortDwell(short, positionMs, isTopicStopping)
+                    }
                     if (isTopicStopping || (signal.interaction == InteractionType.WATCHED && signal.percent >= 0.70f)) {
                         scheduleRealtimeAdaptation(pivotNow = isTopicStopping, seedShort = if (isTopicStopping) short else null)
                     }
@@ -660,6 +669,7 @@ class ShortsViewModel
                 }
             val isHighDwell = dwellMs >= 8000L || (durationMs > 0L && dwellMs >= (durationMs * 0.60f).toLong())
             val isTopicStopping = rapidSkips >= 2 && isHighDwell
+            dwelledReelIds.add(short.id)
 
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
                 try {
@@ -675,7 +685,7 @@ class ShortsViewModel
             pivotNow: Boolean,
             seedShort: ShortVideo? = null,
         ) {
-            if (queue == null || loadedSource !is ShortsQueueSource.Feed) return
+            if (queue == null || loadedSource?.isAlgorithmicFeed != true) return
             adaptJob?.cancel()
             adaptJob =
                 viewModelScope.launch(PerformanceDispatcher.networkIO) {
