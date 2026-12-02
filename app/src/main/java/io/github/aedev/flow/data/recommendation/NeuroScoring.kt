@@ -587,7 +587,7 @@ internal object NeuroScoring {
         channelId: String,
     ) {
         if (videoId.isBlank() || channelId.isBlank()) return
-        if (videoChannelLookup.size >= MAX_VIDEO_CHANNEL_LOOKUP && videoId !in videoChannelLookup) {
+        if (videoChannelLookup.size >= MAX_VIDEO_CHANNEL_LOOKUP && !videoChannelLookup.containsKey(videoId)) {
             val evict = videoChannelLookup.keys.firstOrNull()
             if (evict != null) videoChannelLookup.remove(evict)
         }
