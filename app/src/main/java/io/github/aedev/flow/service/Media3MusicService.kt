@@ -5,7 +5,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.audiofx.AudioEffect
-import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.PowerManager
@@ -16,7 +15,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -58,6 +56,7 @@ import io.github.aedev.flow.data.music.model.dedupeCanonicalSongs
 import io.github.aedev.flow.data.music.model.isSameSongOrVariant
 import io.github.aedev.flow.data.music.model.musicDetectLanguage
 import io.github.aedev.flow.data.music.model.musicIsFanEditVariant
+import io.github.aedev.flow.data.music.model.sharesArtistWith
 import io.github.aedev.flow.data.newmusic.InnertubeMusicService
 import io.github.aedev.flow.data.profile.ActiveProfile
 import io.github.aedev.flow.data.profile.ProfileSwitchGate
@@ -76,6 +75,7 @@ import io.github.aedev.flow.player.MusicPlaybackDiagnostics
 import io.github.aedev.flow.player.MusicPlaybackRecoveryPlanner
 import io.github.aedev.flow.player.MusicQueuePlanner
 import io.github.aedev.flow.player.MusicRadioPlanner
+import io.github.aedev.flow.player.MusicResumePolicy
 import io.github.aedev.flow.player.MusicResumeTracker
 import io.github.aedev.flow.player.PlaylistQueueOrder
 import io.github.aedev.flow.player.audio.AudioSessionAnnouncer
@@ -277,6 +277,12 @@ class Media3MusicService : MediaLibraryService() {
 
     @Inject
     lateinit var musicResume: MusicResumeTracker
+
+    @Inject
+    lateinit var musicPlaylistRepository: io.github.aedev.flow.data.music.PlaylistRepository
+
+    @Inject
+    lateinit var viewHistory: io.github.aedev.flow.data.local.ViewHistory
 
     @Inject
     lateinit var lyricsHelper: io.github.aedev.flow.data.lyrics.LyricsHelper
@@ -658,10 +664,12 @@ class Media3MusicService : MediaLibraryService() {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     updateLocks(isPlaybackActive())
                     widgetPublisher.publish(player)
-                    if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    if (playbackState == Player.STATE_ENDED) {
                         // ENDED: the queue ran out — no transition fires for the last track.
-                        // IDLE: player.stop() from a dismiss/stop path — same deal.
                         finalizeListenSession()
+                    } else if (playbackState == Player.STATE_IDLE) {
+                        // IDLE: player.stop() from a dismiss/stop path — flag short early abandon as skip.
+                        finalizeListenSession(detectEarlyAbandon = true)
                     }
                     if (playbackState == Player.STATE_ENDED) {
                         // Radio raced the queue end: append now and keep playing.
@@ -787,19 +795,82 @@ class Media3MusicService : MediaLibraryService() {
     private var learnStartedAtMs = 0L
     private var learnAnnounced = false
     private var learnScrobbled = false
+    private var learnHistoryRecorded = false
     private var scrobbleCheck: Job? = null
+    private var historyCheck: Job? = null
+    private val historyWritesScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+    private fun verifiedHistoryThresholdMs(durationMs: Long): Long =
+        if (durationMs > 0L) minOf(25_000L, (durationMs * 0.35).toLong().coerceAtLeast(10_000L)) else 25_000L
+
+    private fun recordVerifiedHistory(
+        track: MusicTrack,
+        playedMs: Long,
+        durationMs: Long,
+    ) {
+        if (learnFromVideoList) return
+        learnHistoryRecorded = true
+        historyWritesScope.launch {
+            runCatching {
+                if (prefs.isWatchHistorySavingBlocked() || prefs.isDeepFlowCurrentlyActive()) return@launch
+                if (!LocalMediaIds.isLocal(track.videoId)) {
+                    musicPlaylistRepository.addToHistory(track)
+                }
+                val persistedDurationMs =
+                    if (durationMs > 0L) durationMs else track.duration.toLong() * 1000L
+                val existingPos = viewHistory.getSavedPosition(track.videoId)
+                val nextPos =
+                    when {
+                        existingPos > 0L -> existingPos
+                        !MusicResumePolicy.isLongTrack(persistedDurationMs) && playedMs > 0L -> playedMs
+                        else -> 0L
+                    }
+                viewHistory.savePlaybackPosition(
+                    videoId = track.videoId,
+                    position = nextPos,
+                    duration = persistedDurationMs,
+                    title = track.title,
+                    thumbnailUrl = track.thumbnailUrl,
+                    channelName = track.artist,
+                    channelId = track.channelId,
+                    isMusic = true,
+                    isLocal = LocalMediaIds.isLocal(track.videoId),
+                )
+            }
+        }
+    }
 
     /** Queues the scrobble the moment the listen counts, so a process killed later in the song cannot lose it. */
     private fun scheduleScrobbleCheck() {
         scrobbleCheck?.cancel()
-        if (learnScrobbled || learnPlayingSinceMs < 0 || learnFromVideoList) return
+        historyCheck?.cancel()
+        if (learnPlayingSinceMs < 0 || learnFromVideoList) return
         val track = learnTrack?.takeIf { it.videoId == learnMediaId } ?: return
         val durationMs = if (track.duration > 0) track.duration.toLong() * 1000 else learnDurationMs
+        val elapsedPlayedMs = learnPlayedMs + (android.os.SystemClock.elapsedRealtime() - learnPlayingSinceMs)
+
+        if (!learnHistoryRecorded) {
+            val histThreshold = verifiedHistoryThresholdMs(durationMs)
+            historyCheck =
+                lifecycleScope.launch {
+                    delay((histThreshold - elapsedPlayedMs).coerceAtLeast(0L))
+                    if (learnMediaId != track.videoId || learnHistoryRecorded) return@launch
+                    val actualPlayedMs =
+                        learnPlayedMs +
+                            if (learnPlayingSinceMs >= 0L) {
+                                android.os.SystemClock.elapsedRealtime() - learnPlayingSinceMs
+                            } else {
+                                0L
+                            }
+                    recordVerifiedHistory(track, actualPlayedMs, durationMs)
+                }
+        }
+
+        if (learnScrobbled) return
         val thresholdMs = ScrobbleRules.thresholdMs(durationMs) ?: return
-        val playedMs = learnPlayedMs + (android.os.SystemClock.elapsedRealtime() - learnPlayingSinceMs)
         scrobbleCheck =
             lifecycleScope.launch {
-                delay((thresholdMs - playedMs).coerceAtLeast(0L))
+                delay((thresholdMs - elapsedPlayedMs).coerceAtLeast(0L))
                 if (learnMediaId != track.videoId || learnScrobbled) return@launch
                 learnScrobbled = true
                 scrobbler.onListened(track, durationMs, thresholdMs, learnStartedAtMs)
@@ -817,6 +888,7 @@ class Media3MusicService : MediaLibraryService() {
 
     private fun closePlayingSegment() {
         scrobbleCheck?.cancel()
+        historyCheck?.cancel()
         if (learnPlayingSinceMs >= 0) {
             learnPlayedMs += android.os.SystemClock.elapsedRealtime() - learnPlayingSinceMs
             learnPlayingSinceMs = -1L
@@ -870,6 +942,7 @@ class Media3MusicService : MediaLibraryService() {
         learnStartedAtMs = System.currentTimeMillis()
         learnAnnounced = false
         learnScrobbled = false
+        learnHistoryRecorded = false
         learnPlayingSinceMs =
             if (::player.isInitialized && player.isPlaying) android.os.SystemClock.elapsedRealtime() else -1L
         refreshLearnDuration()
@@ -879,7 +952,10 @@ class Media3MusicService : MediaLibraryService() {
         }
     }
 
-    private fun finalizeListenSession(fromUserSkip: Boolean = false) {
+    private fun finalizeListenSession(
+        fromUserSkip: Boolean = false,
+        detectEarlyAbandon: Boolean = false,
+    ) {
         closePlayingSegment()
         val mediaId = learnMediaId
         val pinnedTrack = learnTrack
@@ -889,7 +965,9 @@ class Media3MusicService : MediaLibraryService() {
         val fromVideoList = learnFromVideoList
         val startedAtMs = learnStartedAtMs
         val alreadyScrobbled = learnScrobbled
+        val alreadyHistory = learnHistoryRecorded
         learnScrobbled = false
+        learnHistoryRecorded = false
         learnMediaId = null
         learnTrack = null
         learnGenre = null
@@ -913,7 +991,12 @@ class Media3MusicService : MediaLibraryService() {
             return
         }
         val durationMs = if (track.duration > 0) track.duration.toLong() * 1000 else pinnedDurationMs
-        if (fromUserSkip && (durationMs <= 0L || playedMs < durationMs * 0.25)) {
+        val isAbandonSkip =
+            detectEarlyAbandon &&
+                !alreadyHistory &&
+                playedMs >= 2_500L &&
+                (durationMs <= 0L || playedMs < durationMs * 0.25)
+        if ((fromUserSkip || isAbandonSkip) && (durationMs <= 0L || playedMs < durationMs * 0.25)) {
             val skipFraction = if (durationMs > 0L) (playedMs.toDouble() / durationMs).coerceIn(0.0, 1.0) else 0.0
             musicBrain.onTrackSkippedAsync(track, skipFraction)
             val skippedLang = musicDetectLanguage(track.title, track.artist)
@@ -930,6 +1013,11 @@ class Media3MusicService : MediaLibraryService() {
         if (playedMs <= 0L || durationMs <= 0L) {
             if (!earlyBufferSkip) Log.w(TAG, "listen finalize: no duration for $mediaId")
             return
+        }
+
+        val historyThreshold = verifiedHistoryThresholdMs(durationMs)
+        if (playedMs >= historyThreshold && (!alreadyHistory || !MusicResumePolicy.isLongTrack(durationMs))) {
+            recordVerifiedHistory(track, playedMs, durationMs)
         }
 
         Log.d(TAG, "listen finalize: $mediaId playedMs=$playedMs pct=${playedMs.toDouble() / durationMs}")
@@ -1487,7 +1575,7 @@ class Media3MusicService : MediaLibraryService() {
     override fun onDestroy() {
         MusicServiceState.isRunning = false
         // Flush the in-flight listen session before the player goes away.
-        finalizeListenSession()
+        finalizeListenSession(detectEarlyAbandon = true)
 
         // Clear audio session ID so external processors know we're gone
         audioSessionAnnouncer?.detach()
@@ -1642,14 +1730,20 @@ class Media3MusicService : MediaLibraryService() {
                         cand.isHiddenArtist(hiddenArtists) ||
                         excludedTracks.any { it.isSameSongOrVariant(cand) }
                 }
-        val langAndEditFiltered =
-            baseFiltered
-                .filterNot { !allowFanEdits && musicIsFanEditVariant(it.title) }
-                .filterNot { cand ->
-                    avoidedLanguages.isNotEmpty() &&
-                        musicDetectLanguage(cand.title, cand.artist) in avoidedLanguages
+        val langFiltered =
+            if (avoidedLanguages.isEmpty()) {
+                baseFiltered
+            } else {
+                baseFiltered.filterNot { cand ->
+                    musicDetectLanguage(cand.title, cand.artist) in avoidedLanguages
                 }
-        val clean = langAndEditFiltered.ifEmpty { baseFiltered }
+            }
+        val clean =
+            if (allowFanEdits) {
+                langFiltered
+            } else {
+                langFiltered.filterNot { musicIsFanEditVariant(it.title) }.ifEmpty { langFiltered }
+            }
         return clean.dedupeCanonicalSongs()
     }
 
@@ -1701,16 +1795,22 @@ class Media3MusicService : MediaLibraryService() {
                         radioEndpoint = page?.endpoint
                     }
 
-                    if (mapped.size < 10) {
+                    val diffArtistCount =
+                        if (seedTrack == null) mapped.size else mapped.count { !it.sharesArtistWith(seedTrack) }
+                    if (mapped.size < 14 || diffArtistCount < 10) {
                         val extraRaw = ArrayList<MusicTrack>(24)
                         if (!usedRelatedFallback) {
-                            extraRaw += YouTubeMusicService.getRelatedMusic(seedId, 20, audioOnly = true)
+                            extraRaw += YouTubeMusicService.getRelatedMusic(seedId, 24, audioOnly = true)
                         }
                         val diversitySeeds =
-                            (mapped.take(2) + musicBrain.onRepeatShelf().take(4))
+                            (
+                                mapped.filterNot { seedTrack != null && it.sharesArtistWith(seedTrack) }.take(3) +
+                                    musicBrain.onRepeatShelf().take(4)
+                            )
                                 .filterNot { cand ->
                                     cand.videoId == seedId ||
                                         seedTrack?.isSameSongOrVariant(cand) == true ||
+                                        (seedTrack != null && seedTrack.sharesArtistWith(cand)) ||
                                         (avoidedLangs.isNotEmpty() && musicDetectLanguage(cand.title, cand.artist) in avoidedLangs)
                                 }.distinctBy { it.videoId }
                                 .take(2)
@@ -1727,11 +1827,13 @@ class Media3MusicService : MediaLibraryService() {
 
                     // Ordered once, here: the pool IS the up-next list the user reads, so the
                     // queue must be able to take it from the head without re-sequencing.
+                    val previousTail = manager.queue.value.lastOrNull() ?: manager.currentTrack.value
                     val ranked =
                         musicBrain.sequenceRadioBatch(
                             musicBrain.rankTracks(mapped, "radio"),
-                            manager.currentTrack.value,
+                            previousTail,
                             MusicRadioPlanner.MAX_POOL_SIZE,
+                            leadCooldownSlots = 8,
                         )
                     Log.d(TAG, "Radio seeded from $seedId: ${ranked.size} tracks, continuation=${radioContinuation != null}")
                     if (ranked.isNotEmpty()) {
