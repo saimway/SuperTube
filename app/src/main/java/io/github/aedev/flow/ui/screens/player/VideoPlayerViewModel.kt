@@ -375,6 +375,7 @@ class VideoPlayerViewModel
         }
 
         fun clearVideo() {
+            watchSessions.finalizeActiveSession()
             loads.nextToken()
             loads.cancel()
             recovery.onPlaybackRequested()

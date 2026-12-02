@@ -579,12 +579,48 @@ internal object NeuroScoring {
         }
     }
 
+    private const val MAX_VIDEO_CHANNEL_LOOKUP = 4096
     private val videoChannelLookup = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    fun recordVideoChannel(videoId: String, channelId: String) {
-        if (videoId.isNotBlank() && channelId.isNotBlank()) {
-            videoChannelLookup[videoId] = channelId
+    fun recordVideoChannel(
+        videoId: String,
+        channelId: String,
+    ) {
+        if (videoId.isBlank() || channelId.isBlank()) return
+        if (videoChannelLookup.size >= MAX_VIDEO_CHANNEL_LOOKUP && videoId !in videoChannelLookup) {
+            val evict = videoChannelLookup.keys.firstOrNull()
+            if (evict != null) videoChannelLookup.remove(evict)
         }
+        videoChannelLookup[videoId] = channelId
+    }
+
+    /** Precomputes channel completion boosts once per [rank] pass (replaces O(C * H) loop). */
+    internal fun precomputeWatchHistoryChannelBoosts(
+        watchHistory: Map<String, WatchEntry>,
+        now: Long,
+    ): Map<String, Double> {
+        if (watchHistory.isEmpty()) return emptyMap()
+        val sevenDaysMs = 7L * 24 * 3600 * 1000L
+        val maxCompletionByChannel = HashMap<String, Float>()
+        val countByChannel = HashMap<String, Int>()
+        for ((vId, entry) in watchHistory) {
+            val chId = videoChannelLookup[vId] ?: continue
+            val isRecent = entry.timestamp <= 0L || (now - entry.timestamp) in 0L..sevenDaysMs
+            if (isRecent && entry.percentWatched >= 0.50f) {
+                countByChannel[chId] = (countByChannel[chId] ?: 0) + 1
+                val prev = maxCompletionByChannel[chId] ?: 0f
+                if (entry.percentWatched > prev) maxCompletionByChannel[chId] = entry.percentWatched
+            }
+        }
+        if (countByChannel.isEmpty()) return emptyMap()
+        val out = HashMap<String, Double>(countByChannel.size)
+        countByChannel.forEach { (chId, count) ->
+            val maxComp = maxCompletionByChannel[chId] ?: 0.5f
+            val baseBoost = ((maxComp - 0.50) / 0.50) * 0.06 + 0.04
+            val repeatMultiplier = if (count > 1) 1.2 else 1.0
+            out[chId] = (baseBoost * repeatMultiplier).coerceIn(0.0, 0.10)
+        }
+        return out
     }
 
     /**
@@ -636,16 +672,23 @@ internal object NeuroScoring {
 
         if (negativeChannels.isEmpty()) return 1.0
 
-        val negativeProfiles =
+        val negativeVectors =
             negativeChannels.mapNotNull { channelId ->
-                brain.channelTopicProfiles[channelId]
+                brain.channelTopicProfiles[channelId]?.takeIf { it.isNotEmpty() }?.let {
+                    NeuroVectorMath.PreparedVector(ContentVector(topics = it))
+                }
             }
+        return antiRecommendationPenalty(videoVector, negativeVectors)
+    }
 
-        if (negativeProfiles.isEmpty()) return 1.0
+    internal fun antiRecommendationPenalty(
+        videoVector: ContentVector,
+        negativeVectors: List<NeuroVectorMath.PreparedVector>,
+    ): Double {
+        if (negativeVectors.isEmpty()) return 1.0
 
         var maxSimilarity = 0.0
-        negativeProfiles.forEach { negProfile ->
-            val negVector = ContentVector(topics = negProfile)
+        negativeVectors.forEach { negVector ->
             val similarity = NeuroVectorMath.calculateCosineSimilarity(negVector, videoVector)
             if (similarity > maxSimilarity) {
                 maxSimilarity = similarity
@@ -745,15 +788,23 @@ internal object NeuroScoring {
     fun calculateTopicStoppingBoost(
         candidate: Candidate,
         sessionIntent: SessionIntent,
-    ): Double = calculateTopicStoppingBoost(candidate.vector, sessionIntent)
+        rejectionPatterns: Map<String, RejectionSignal> = emptyMap(),
+        now: Long = 0L,
+    ): Double = calculateTopicStoppingBoost(candidate.vector, sessionIntent, rejectionPatterns, now)
 
     /**
-     * Topic-stopping boost: elevates content aligned with the user's stopped topic after rapid skips.
+     * Topic-stopping boost: elevates content aligned with the user's stopped topic after rapid skips,
+     * suppressed if the candidate matches active rejection patterns.
      */
     fun calculateTopicStoppingBoost(
         videoVector: ContentVector,
         sessionIntent: SessionIntent,
+        rejectionPatterns: Map<String, RejectionSignal> = emptyMap(),
+        now: Long = 0L,
     ): Double {
+        if (rejectionPatterns.isNotEmpty() && calculateRejectionPatternPenalty(videoVector, rejectionPatterns, now) < 0.9) {
+            return 0.0
+        }
         val cravingTopic = sessionIntent.activeCravingTopic ?: return 0.0
         val intensity = sessionIntent.cravingIntensity
         if (intensity <= 0f) return 0.0
@@ -1508,9 +1559,9 @@ internal object NeuroScoring {
 
         totalScore += calculateChannelSignal(video, brain, p.userSubs)
 
-        // Positive watch history signal: channel affinity from completed watches
+        // Positive watch history signal: channel affinity from completed watches (precomputed O(1))
         recordVideoChannel(video.id, video.channelId)
-        totalScore += calculateWatchHistoryChannelBoost(video, p.watchHistory, p.now)
+        totalScore += p.watchHistoryChannelBoosts[video.channelId] ?: 0.0
 
         totalScore += (p.coWatchPrior[video.channelId] ?: 0.0) * FlowNeuroEngine.COWATCH_MAX_PRIOR
 
@@ -1555,15 +1606,28 @@ internal object NeuroScoring {
             )
 
         if (p.isOnboarding) {
-            val hasPreferred = p.lemmatizedPreferred.any { videoVector.topics.containsKey(it) }
+            val hasPreferred =
+                videoVector.topics.keys.any { k ->
+                    k in p.lemmatizedPreferred || stripDomainTag(k) in p.lemmatizedPreferred
+                }
             if (hasPreferred) {
                 totalScore += p.onboardingWarmup * ONBOARDING_MAX_BOOST
             }
         }
 
+        // Session momentum, craving, stopping, and exploration boosts land BEFORE hard rejection
+        // and avoidance penalties so skipped/rejected/avoided topics cannot rebound past them.
+        totalScore += calculateMomentumBoost(videoVector, p.recentInteractions, personalityScore)
+
+        totalScore += calculateCravingBoost(videoVector, p.sessionIntent, brain.rejectionPatterns, p.now)
+
+        totalScore += calculateTopicStoppingBoost(videoVector, p.sessionIntent, brain.rejectionPatterns, p.now)
+
+        totalScore += explorationBonus(videoVector, brain, p.exploreWeight)
+
         totalScore *= calculateWatchedPenalty(video, p.watchHistory[video.id])
 
-        totalScore *= calculateAntiRecommendationPenalty(videoVector, video, brain)
+        totalScore *= antiRecommendationPenalty(videoVector, p.preparedNegativeVectors)
 
         totalScore *= calculateRejectionPatternPenalty(videoVector, brain.rejectionPatterns, p.now)
 
@@ -1594,14 +1658,6 @@ internal object NeuroScoring {
                 p.now,
             )
 
-        totalScore += calculateMomentumBoost(videoVector, p.recentInteractions, personalityScore)
-
-        totalScore += calculateCravingBoost(videoVector, p.sessionIntent, brain.rejectionPatterns, p.now)
-
-        totalScore += calculateTopicStoppingBoost(videoVector, p.sessionIntent)
-
-        totalScore += explorationBonus(videoVector, brain, p.exploreWeight)
-
         if (video.isShort) {
             val seenTimestamp = brain.seenShortsHistory[video.id]
             if (seenTimestamp != null) {
@@ -1624,7 +1680,9 @@ internal object NeuroScoring {
         p: ScoringParams,
         isSub: Boolean,
     ): Double {
-        if (isSub || p.lemmatizedPreferred.any { it in videoVector.topics }) return 1.0
+        if (isSub || videoVector.topics.keys.any { it in p.lemmatizedPreferred || stripDomainTag(it) in p.lemmatizedPreferred }) {
+            return 1.0
+        }
         val category =
             NeuroCategories.idOf(video.category)?.let { ChannelCategory(it, 1.0) }
                 ?: p.categoryOf(video.channelId)
@@ -1643,6 +1701,7 @@ internal object NeuroScoring {
         isUnrelated: (ScoredVideo) -> Boolean = { false },
         trace: RankTrace? = null,
         dropUnrelated: Boolean = false,
+        profileTopTopics: Set<String> = emptySet(),
     ): List<Video> {
         fun placed(
             scored: ScoredVideo,
@@ -1685,15 +1744,19 @@ internal object NeuroScoring {
             } + extraExplorationSlots
 
         val userTopTopics =
-            candidates
-                .flatMap { it.vector.topics.entries }
-                .groupBy { stripDomainTag(it.key) }
-                .mapValues { (_, entries) -> entries.sumOf { it.value } }
-                .entries
-                .sortedByDescending { it.value }
-                .take(3)
-                .map { it.key }
-                .toSet()
+            if (profileTopTopics.isNotEmpty()) {
+                profileTopTopics
+            } else {
+                candidates
+                    .flatMap { it.vector.topics.entries }
+                    .groupBy { stripDomainTag(it.key) }
+                    .mapValues { (_, entries) -> entries.sumOf { it.value } }
+                    .entries
+                    .sortedByDescending { it.value }
+                    .take(3)
+                    .map { it.key }
+                    .toSet()
+            }
 
         // Phase 1: Strict diversity
         val deferredHighQuality = mutableListOf<ScoredVideo>()
@@ -1768,7 +1831,7 @@ internal object NeuroScoring {
             }
         }
 
-        // Phase 2: Deferred quality
+        // Phase 2: Deferred quality (preserves channel & consecutive-topic spacing)
         deferredHighQuality.sortByDescending { it.score }
         for (scored in deferredHighQuality) {
             val recentChannels =
@@ -1777,7 +1840,15 @@ internal object NeuroScoring {
                     .map { it.channelId }
             val channelOk =
                 recentChannels
-                    .count { it == scored.video.channelId } < 2
+                    .count { it == scored.video.channelId } < 1
+            val primaryTopic =
+                scored.vector.topics
+                    .maxByOrNull { it.value }
+                    ?.key
+                    ?.let { stripDomainTag(it) } ?: ""
+            val topicOk =
+                primaryTopic.isEmpty() ||
+                    topicWindow.takeLast(3).count { it == primaryTopic } < 2
             val titleOk =
                 finalPlaylist
                     .takeLast(5)
@@ -1787,9 +1858,12 @@ internal object NeuroScoring {
                         NeuroVectorMath.calculateTitleSimilarity(tokens1, tokens2) >
                             TITLE_SIMILARITY_RELAXED
                     }
-            if (channelOk && titleOk && !(dropUnrelated && isUnrelated(scored))) {
+            if (channelOk && topicOk && titleOk && !(dropUnrelated && isUnrelated(scored))) {
                 finalPlaylist.add(scored.video)
+                if (primaryTopic.isNotEmpty()) topicWindow.add(primaryTopic)
                 placed(scored, DiversityPhase.DEFERRED)
+            } else {
+                phase1Candidates.add(scored)
             }
         }
 
