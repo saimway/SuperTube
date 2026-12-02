@@ -15,6 +15,7 @@ import io.github.aedev.flow.data.music.model.ArtistDetails
 import io.github.aedev.flow.data.music.model.MusicArtist
 import io.github.aedev.flow.data.music.model.MusicPlaylist
 import io.github.aedev.flow.data.music.model.MusicTrack
+import io.github.aedev.flow.data.music.model.artistIdentityKeys
 import io.github.aedev.flow.data.music.model.musicCanonicalTitleKey
 import io.github.aedev.flow.data.music.model.musicDetectLanguage
 import io.github.aedev.flow.data.music.model.musicIsFanEditVariant
@@ -69,6 +70,7 @@ class MusicBrainEngine
         private var isInitialized = false
 
         private val _hiddenArtists = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+        private val _tasteVersion = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
         /**
          * Blocked + dislike-cooldown artists in every matchable key form, kept
@@ -77,9 +79,16 @@ class MusicBrainEngine
          */
         val hiddenArtists: kotlinx.coroutines.flow.StateFlow<Set<String>> = _hiddenArtists
 
+        /** Monotonic counter bumped whenever verified listening taste or feedback changes. */
+        val tasteVersion: kotlinx.coroutines.flow.StateFlow<Long> = _tasteVersion
+
         /** Must run with the mutex held (or during single-threaded init). */
         private fun refreshHiddenArtistsLocked() {
             _hiddenArtists.value = MusicBrainLearn.hiddenArtistKeys(brain, System.currentTimeMillis())
+        }
+
+        private fun bumpTasteVersion() {
+            _tasteVersion.value += 1L
         }
 
         /** Previous counted artist + timestamp, for session co-occurrence. Ephemeral, never persisted. */
@@ -167,6 +176,9 @@ class MusicBrainEngine
                     skipped = crossed.isEmpty(),
                     artworkUrl = track.thumbnailUrl,
                 )
+                counted
+            }.also { counted ->
+                if (counted) bumpTasteVersion()
             }
             scheduleDebouncedSave()
         }
@@ -200,27 +212,30 @@ class MusicBrainEngine
             val signal = track.toMusicSignal(0.0).copy(isExplicitLike = true)
             if (signal.artistKey.isEmpty()) return
             val now = System.currentTimeMillis()
-            mutex.withLock {
-                val wasNewArtist = signal.artistKey !in brain.seenArtists
-                val counted = MusicBrainLearn.applyMusicSignal(brain, signal, emptyList(), now, coArtist = null)
-                MusicBrainLearn.forgiveLanguage(brain, track.detectedLanguage(), weight = 2)
-                refreshAvoidedLanguagesLocked()
-                if (counted) {
-                    lastCounted = signal.artistKey to now
-                    MusicStatsLedgerOps.record(
-                        ledger,
-                        now,
-                        artistKey = signal.artistKey,
-                        artistName = signal.artistDisplay,
-                        trackId = signal.trackId,
-                        trackTitle = signal.title,
-                        genre = null,
-                        listenedMs = 0L,
-                        counted = true,
-                        newArtist = wasNewArtist,
-                    )
+            val counted =
+                mutex.withLock {
+                    val wasNewArtist = signal.artistKey !in brain.seenArtists
+                    val didCount = MusicBrainLearn.applyMusicSignal(brain, signal, emptyList(), now, coArtist = null)
+                    MusicBrainLearn.forgiveLanguage(brain, track.detectedLanguage(), weight = 2)
+                    refreshAvoidedLanguagesLocked()
+                    if (didCount) {
+                        lastCounted = signal.artistKey to now
+                        MusicStatsLedgerOps.record(
+                            ledger,
+                            now,
+                            artistKey = signal.artistKey,
+                            artistName = signal.artistDisplay,
+                            trackId = signal.trackId,
+                            trackTitle = signal.title,
+                            genre = null,
+                            listenedMs = 0L,
+                            counted = true,
+                            newArtist = wasNewArtist,
+                        )
+                    }
+                    didCount
                 }
-            }
+            if (counted) bumpTasteVersion()
             scheduleDebouncedSave()
         }
 
@@ -252,6 +267,7 @@ class MusicBrainEngine
                 )
                 refreshAvoidedLanguagesLocked()
             }
+            bumpTasteVersion()
             scheduleDebouncedSave()
         }
 
@@ -269,6 +285,16 @@ class MusicBrainEngine
         }
 
         fun avoidedLanguagesSnapshot(): Set<String> = avoidedLanguages
+
+        suspend fun skippedTrackIdsNow(): Set<String> {
+            ensureInitialized()
+            val now = System.currentTimeMillis()
+            return mutex.withLock {
+                brain.skippedTracks.entries
+                    .filter { (_, ts) -> now - ts < MusicBrainParams.SKIP_TRACK_COOLDOWN_MS }
+                    .mapTo(HashSet()) { it.key }
+            }
+        }
 
         suspend fun avoidedLanguagesNow(): Set<String> {
             ensureInitialized()
@@ -301,8 +327,8 @@ class MusicBrainEngine
                     val distinctTracks = tracks.filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
                     if (distinctTracks.isEmpty()) return@withLock emptyList()
                     if (distinctTracks.size == 1) {
-                        val key = distinctTracks[0].primaryArtistKey()
-                        if (brain.isArtistBlocked(key)) emptyList() else distinctTracks
+                        val keys = distinctTracks[0].artistIdentityKeys()
+                        if (keys.any { brain.isArtistBlocked(it) }) emptyList() else distinctTracks
                     } else {
                         val inputs =
                             distinctTracks.map {
@@ -313,6 +339,7 @@ class MusicBrainEngine
                                     canonicalKey = MusicBrainLearn.canonicalSkipKey(it.canonicalTitleKey(), key),
                                     language = it.detectedLanguage(),
                                     isFanEdit = musicIsFanEditVariant(it.title),
+                                    artistAliases = it.artistIdentityKeys(),
                                 )
                             }
                         MusicBrainRanker.rank(brain, inputs, surface, System.currentTimeMillis()).map { distinctTracks[it] }
@@ -332,15 +359,27 @@ class MusicBrainEngine
             candidates: List<MusicTrack>,
             previousTrack: MusicTrack?,
             limit: Int,
+            leadCooldownSlots: Int = 0,
         ): List<MusicTrack> {
             if (candidates.isEmpty() || limit <= 0) return emptyList()
-            val inputs = candidates.map { MusicRankInput(trackId = it.videoId, artistKey = it.primaryArtistKey()) }
+            val inputs =
+                candidates.map {
+                    MusicRankInput(
+                        trackId = it.videoId,
+                        artistKey = it.primaryArtistKey(),
+                        artistAliases = it.artistIdentityKeys(),
+                    )
+                }
+            val prevKeys = previousTrack?.artistIdentityKeys().orEmpty()
             val order =
                 MusicBrainRanker.spreadArtists(
                     order = inputs.indices.toList(),
                     inputs = inputs,
                     maxRun = MusicBrainParams.RADIO_MAX_CONSECUTIVE_ARTIST,
                     previousArtist = previousTrack?.primaryArtistKey(),
+                    previousArtists = prevKeys,
+                    leadCooldownArtists = if (leadCooldownSlots > 0) prevKeys else emptySet(),
+                    leadCooldownSlots = leadCooldownSlots,
                 )
             return order.take(limit).map { candidates[it] }
         }
@@ -491,6 +530,7 @@ class MusicBrainEngine
                 MusicStatsLedgerOps.recordSaidNo(ledger, System.currentTimeMillis(), key, artistName.trim(), blocked = false)
                 refreshHiddenArtistsLocked()
             }
+            bumpTasteVersion()
             scheduleDebouncedSave()
         }
 
@@ -506,6 +546,7 @@ class MusicBrainEngine
                 MusicStatsLedgerOps.recordSaidNo(ledger, System.currentTimeMillis(), key, artistName.trim(), blocked = true)
                 refreshHiddenArtistsLocked()
             }
+            bumpTasteVersion()
             scheduleDebouncedSave()
         }
 
@@ -532,6 +573,7 @@ class MusicBrainEngine
                 MusicBrainLearn.setFavouriteArtist(brain, musicArtistKey(artistId, artistName), artistName.trim(), favourite)
                 refreshHiddenArtistsLocked()
             }
+            bumpTasteVersion()
             scheduleDebouncedSave()
         }
 
@@ -541,6 +583,7 @@ class MusicBrainEngine
                 MusicBrainLearn.unblockArtist(brain, artistKey.trim())
                 refreshHiddenArtistsLocked()
             }
+            bumpTasteVersion()
             scheduleDebouncedSave()
         }
 
@@ -578,7 +621,9 @@ class MusicBrainEngine
                 lastCounted = null
                 isInitialized = true
                 refreshHiddenArtistsLocked()
+                refreshAvoidedLanguagesLocked()
             }
+            bumpTasteVersion()
         }
 
         suspend fun resetBrain() {
@@ -588,8 +633,10 @@ class MusicBrainEngine
                 lastCounted = null
                 isInitialized = true
                 refreshHiddenArtistsLocked()
+                refreshAvoidedLanguagesLocked()
                 storage.save(brain)
             }
+            bumpTasteVersion()
         }
 
         /** Artwork per artist from the tracks the engine remembers, for recap portraits with no network. */

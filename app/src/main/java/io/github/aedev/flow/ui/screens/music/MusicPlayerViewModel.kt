@@ -17,18 +17,12 @@ import io.github.aedev.flow.data.lyrics.LyricsCandidate
 import io.github.aedev.flow.data.lyrics.LyricsHelper
 import io.github.aedev.flow.data.music.DownloadManager
 import io.github.aedev.flow.data.music.PlaylistRepository
-import io.github.aedev.flow.data.music.YouTubeMusicService
 import io.github.aedev.flow.data.music.model.MUSIC_GENRE_SOURCE_PREFIX
 import io.github.aedev.flow.data.music.model.MusicArtist
 import io.github.aedev.flow.data.music.model.MusicTrack
-import io.github.aedev.flow.data.music.model.dedupeCanonicalSongs
-import io.github.aedev.flow.data.music.model.isSameSongOrVariant
-import io.github.aedev.flow.data.music.model.musicDetectLanguage
-import io.github.aedev.flow.data.music.model.musicIsFanEditVariant
 import io.github.aedev.flow.data.newmusic.InnertubeMusicService
 import io.github.aedev.flow.data.newmusic.MusicArtistLookup
 import io.github.aedev.flow.data.recommendation.music.MusicBrainEngine
-import io.github.aedev.flow.data.recommendation.music.isHiddenArtist
 import io.github.aedev.flow.data.recommendation.music.onRepeatShelf
 import io.github.aedev.flow.data.scrobble.Scrobbler
 import io.github.aedev.flow.player.EnhancedMusicPlayerManager
@@ -175,7 +169,6 @@ class MusicPlayerViewModel
                         if (!isLocalMediaId(it.videoId)) {
                             checkIfFavorite(it.videoId)
                             fetchLyrics(it.videoId, it.artist, it.title, it.duration, it.album)
-                            fetchRelatedContent(it.videoId)
                         } else {
                             favoriteJob?.cancel()
                             _uiState.update { state -> state.copy(isLiked = false) }
@@ -278,7 +271,6 @@ class MusicPlayerViewModel
                             localUriOverrides = localUris,
                         )
                     }
-                    launch(PerformanceDispatcher.diskIO) { playStart.recordStart(track) }
                 }
         }
 
@@ -364,23 +356,14 @@ class MusicPlayerViewModel
                     _uiState.update { it.copy(isLoading = false) }
 
                     // ─── PHASE 2: Background — does NOT block audio ───────────────────────
+                    // History & taste signals are deferred to Media3MusicService until genuine
+                    // playback crosses the verified listen threshold (no click distortion).
                     supervisorScope {
                         launch(PerformanceDispatcher.networkIO) {
                             if (!localUriOverrides.containsKey(track.videoId) && !downloadManager.isCachedForOffline(track.videoId)) {
                                 EnhancedMusicPlayerManager.resolveStreamUrl(track.videoId)
                             }
                         }
-
-                        launch(PerformanceDispatcher.diskIO) {
-                            playlistRepository.addToHistory(track)
-                            playStart.recordStart(track)
-                        }
-
-                        launch(PerformanceDispatcher.networkIO) {
-                            fetchRelatedContent(track.videoId)
-                        }
-                        // Single-track queues need no special automix fill: the service
-                        // seeds the radio pool for every new queue context.
                     }
                 }
         }
@@ -500,71 +483,6 @@ class MusicPlayerViewModel
 
         fun playFromQueue(index: Int) {
             EnhancedMusicPlayerManager.playFromQueue(index)
-        }
-
-        // Both the currentTrack collector and the (kept-composed) player content request
-        // related tracks for the same id; without this guard every advance fetched twice.
-        private var relatedFetchedForId: String? = null
-
-        fun fetchRelatedContent(videoId: String) {
-            if (relatedFetchedForId == videoId) return
-            relatedFetchedForId = videoId
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
-                _uiState.update { it.copy(isRelatedLoading = true) }
-                try {
-                    val rawRelated =
-                        withTimeoutOrNull(10_000L) {
-                            YouTubeMusicService.getRelatedMusic(videoId, 24)
-                        } ?: emptyList()
-                    if (rawRelated.isEmpty()) relatedFetchedForId = null
-
-                    val currentTrack =
-                        EnhancedMusicPlayerManager.currentTrack.value
-                            ?: _uiState.value.currentTrack
-                    val hidden = musicBrain.hiddenArtists.value
-                    val avoidedLangs = musicBrain.avoidedLanguagesNow()
-                    val allowFanEdits = currentTrack?.let { musicIsFanEditVariant(it.title) } == true
-                    val excludedTracks =
-                        (listOfNotNull(currentTrack) + EnhancedMusicPlayerManager.queue.value.take(12))
-                            .distinctBy { it.videoId }
-
-                    val filtered =
-                        rawRelated
-                            .asSequence()
-                            .filterNot { it.videoId == videoId || it.isHiddenArtist(hidden) }
-                            .filterNot { cand -> excludedTracks.any { it.isSameSongOrVariant(cand) } }
-                            .filterNot { !allowFanEdits && musicIsFanEditVariant(it.title) }
-                            .filterNot { cand ->
-                                avoidedLangs.isNotEmpty() &&
-                                    musicDetectLanguage(cand.title, cand.artist) in avoidedLangs
-                            }.toList()
-                            .dedupeCanonicalSongs()
-                            .ifEmpty {
-                                rawRelated
-                                    .filterNot { it.videoId == videoId || it.isHiddenArtist(hidden) }
-                                    .filterNot { cand -> currentTrack?.isSameSongOrVariant(cand) == true }
-                                    .dedupeCanonicalSongs()
-                            }
-                    val related =
-                        if (filtered.isNotEmpty()) {
-                            musicBrain.rankTracks(filtered, "similar")
-                        } else {
-                            emptyList()
-                        }
-
-                    // Related content is display-only here: the radio pool (automix)
-                    // is owned by Media3MusicService and must not churn per track.
-                    _uiState.update {
-                        it.copy(
-                            relatedContent = related,
-                            isRelatedLoading = false,
-                        )
-                    }
-                } catch (e: Exception) {
-                    relatedFetchedForId = null
-                    _uiState.update { it.copy(isRelatedLoading = false) }
-                }
-            }
         }
 
         fun toggleShuffle() {

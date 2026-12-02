@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.aedev.flow.R
 import io.github.aedev.flow.data.music.model.MusicTrack
+import io.github.aedev.flow.data.music.model.dedupeCanonicalSongs
+import io.github.aedev.flow.data.music.model.prioritizeDistinctArtists
 import io.github.aedev.flow.ui.components.music.common.MusicNowPlayingOverlay
 import io.github.aedev.flow.ui.components.music.common.isTrackPlaying
 import io.github.aedev.flow.ui.components.music.common.rememberMusicArtworkColors
@@ -70,7 +72,11 @@ fun SpeedDialSection(
 
     val distinctTracks =
         remember(speedDialTracks) {
-            speedDialTracks.filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
+            speedDialTracks
+                .filter { it.videoId.isNotBlank() }
+                .distinctBy { it.videoId }
+                .dedupeCanonicalSongs()
+                .prioritizeDistinctArtists()
         }
     if (distinctTracks.isEmpty()) return
 
@@ -103,7 +109,7 @@ fun SpeedDialSection(
                 SpeedDialTile(
                     track = track,
                     isDownloaded = downloadedTrackIds.contains(track.videoId),
-                    onClick = { onSongClick(track, distinctTracks, "speed_dial") },
+                    onClick = { onSongClick(track, listOf(track), "speed_dial") },
                     onLongClick = { onTrackMenu(track) },
                     modifier = Modifier.width(cellWidth),
                 )

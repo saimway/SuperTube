@@ -35,7 +35,12 @@ internal fun NavGraphBuilder.musicRoutes(
 
         EnhancedMusicScreen(
             onSongClick = { track, queue, source ->
-                musicPlayerViewModel.loadAndPlayTrack(track, queue, source)
+                musicPlayerViewModel.loadAndPlayTrack(
+                    track = track,
+                    queue = queue,
+                    sourceName = source,
+                    asRadio = source == "speed_dial",
+                )
 
                 // Navigate to player
                 onMusicStarted()
