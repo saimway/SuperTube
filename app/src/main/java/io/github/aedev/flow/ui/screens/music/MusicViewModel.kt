@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.aedev.flow.R
-import io.github.aedev.flow.data.local.LikedVideosRepository
 import io.github.aedev.flow.data.local.PlayerPreferences
 import io.github.aedev.flow.data.music.DownloadManager
 import io.github.aedev.flow.data.music.MusicCache
@@ -19,12 +18,15 @@ import io.github.aedev.flow.data.music.model.MusicItemType
 import io.github.aedev.flow.data.music.model.MusicPlaylist
 import io.github.aedev.flow.data.music.model.MusicTrack
 import io.github.aedev.flow.data.music.model.RelatedMusic
+import io.github.aedev.flow.data.music.model.artistIdentityKeys
 import io.github.aedev.flow.data.music.model.audioMusicOnly
 import io.github.aedev.flow.data.music.model.dedupeCanonicalSongs
 import io.github.aedev.flow.data.music.model.isAudioMusicCandidate
 import io.github.aedev.flow.data.music.model.isSameSongOrVariant
 import io.github.aedev.flow.data.music.model.musicDetectLanguage
 import io.github.aedev.flow.data.music.model.musicIsFanEditVariant
+import io.github.aedev.flow.data.music.model.prioritizeDistinctArtists
+import io.github.aedev.flow.data.music.model.sharesArtistWith
 import io.github.aedev.flow.data.newmusic.InnertubeMusicService
 import io.github.aedev.flow.data.recommendation.MusicRecommendationAlgorithm
 import io.github.aedev.flow.data.recommendation.MusicSection
@@ -32,12 +34,12 @@ import io.github.aedev.flow.data.recommendation.music.MusicArtistInsights
 import io.github.aedev.flow.data.recommendation.music.MusicQuickPicks
 import io.github.aedev.flow.data.recommendation.music.MusicTimeBucket
 import io.github.aedev.flow.data.recommendation.music.graph.MusicGraphStore
+import io.github.aedev.flow.data.recommendation.music.isHiddenArtist
 import io.github.aedev.flow.data.recommendation.music.musicArtistKey
 import io.github.aedev.flow.data.recommendation.music.onRepeatShelf
 import io.github.aedev.flow.data.recommendation.music.primaryArtistKey
 import io.github.aedev.flow.innertube.YouTube
 import io.github.aedev.flow.innertube.models.BrowseEndpoint
-import io.github.aedev.flow.innertube.models.SongItem
 import io.github.aedev.flow.innertube.pages.ArtistItemsPage
 import io.github.aedev.flow.innertube.pages.HomePage
 import io.github.aedev.flow.innertube.pages.MoodAndGenres
@@ -127,25 +129,43 @@ class MusicViewModel
                 }
             }
 
-            // Track changes only recompose the shelves while the Music UI is on
-            // screen; background playback (screen off, other tabs) marks them
-            // stale instead — otherwise endless radio would trigger a full
-            // network + ranking pass every few minutes all night.
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
-                var lastTrackId: String? = EnhancedMusicPlayerManager.currentTrack.value?.videoId
-                EnhancedMusicPlayerManager.currentTrack.collectLatest { activeTrack ->
-                    if (activeTrack != null && !activeTrack.videoId.isNullOrBlank()) {
-                        if (activeTrack.videoId != lastTrackId) {
-                            lastTrackId = activeTrack.videoId
-                            if (isUiVisible()) {
-                                rebuildQuickPicks(activeTrack)
-                                refreshLocalShelves()
-                            } else {
-                                shelvesStale = true
-                            }
+            // Shared single observer on verified listening history: avoids 7 duplicate
+            // DataStore+Gson parses across sections and keeps Speed Dial/History current.
+            viewModelScope.launch(PerformanceDispatcher.diskIO) {
+                playlistRepository.history
+                    .distinctUntilChanged()
+                    .collect { history ->
+                        _uiState.update { state ->
+                            state.copy(
+                                history = history,
+                                forYouTracks =
+                                    if (state.forYouTracks.isEmpty() && !quickPicksComposed && history.isNotEmpty()) {
+                                        history
+                                            .audioMusicOnly()
+                                            .filterNot { cand -> musicIsFanEditVariant(cand.title) }
+                                            .dedupeCanonicalSongs()
+                                            .take(24)
+                                    } else {
+                                        state.forYouTracks
+                                    },
+                            )
                         }
                     }
-                }
+            }
+
+            // Adapt Quick Picks & local shelves only when real listening / feedback alters taste,
+            // never on an unverified 0-ms click that the user might skip seconds later.
+            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+                musicBrain.tasteVersion
+                    .drop(1)
+                    .collectLatest {
+                        if (isUiVisible()) {
+                            rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value)
+                            refreshLocalShelves()
+                        } else {
+                            shelvesStale = true
+                        }
+                    }
             }
 
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
@@ -171,27 +191,61 @@ class MusicViewModel
                     }
             }
 
-            // Speed dial ranked by the comfort surface, so the tiles are the
-            // truest "most yours" rather than raw shelf concatenation order.
-            // Writing speedDialTracks re-emits _uiState, but the source triple is
-            // unchanged then, so distinctUntilChanged breaks the loop.
+            // Speed dial adapted from actual listening (heavy rotation + time-of-day + favorites +
+            // verified history), using Quick Picks / Listen Again only for sparse cold start so
+            // transient track switches never churn Speed Dial, and strictly 1 song per creator first.
             viewModelScope.launch(PerformanceDispatcher.parsing) {
-                _uiState
-                    .map { Triple(it.history, it.forYouTracks, it.listenAgain) }
-                    .distinctUntilChanged()
-                    .collectLatest { (history, forYou, listenAgain) ->
-                        val pool =
-                            (history + forYou + listenAgain)
+                combine(
+                    musicBrain.tasteVersion,
+                    playlistRepository.favorites.distinctUntilChanged(),
+                    _uiState.map { Triple(it.history, it.forYouTracks, it.listenAgain) }.distinctUntilChanged(),
+                ) { _, favorites, (history, forYou, listenAgain) ->
+                    Triple(favorites, history, forYou to listenAgain)
+                }.collectLatest { (favorites, history, coldFallback) ->
+                    val (forYou, listenAgain) = coldFallback
+                    val heavy = runCatching { musicBrain.heavyRotationTracks(26) }.getOrDefault(emptyList())
+                    val timeOfDay = runCatching { musicBrain.timeOfDayTracks(12) }.getOrDefault(emptyList())
+                    val skippedIds = runCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
+                    val hidden = musicBrain.hiddenArtists.value
+                    val avoidedLangs = musicBrain.avoidedLanguagesSnapshot()
+
+                    val corePool =
+                        (heavy + timeOfDay + favorites + history)
+                            .audioMusicOnly()
+                            .filterNot { cand ->
+                                cand.videoId in skippedIds ||
+                                    cand.isHiddenArtist(hidden) ||
+                                    musicIsFanEditVariant(cand.title) ||
+                                    (avoidedLangs.isNotEmpty() && musicDetectLanguage(cand.title, cand.artist) in avoidedLangs)
+                            }.distinctBy { it.videoId }
+                            .dedupeCanonicalSongs()
+
+                    val combinedPool =
+                        if (corePool.size >= 18) {
+                            corePool
+                        } else {
+                            (corePool + forYou + listenAgain)
                                 .audioMusicOnly()
-                                .filter { it.videoId.isNotBlank() }
-                                .distinctBy { it.videoId }
-                                .take(40)
-                        if (pool.isEmpty()) return@collectLatest
-                        val ranked = musicBrain.rankTracks(pool, "heavy_rotation").take(26)
-                        if (ranked.isNotEmpty()) {
-                            _uiState.update { it.copy(speedDialTracks = ranked) }
-                        }
+                                .filterNot { cand ->
+                                    cand.videoId in skippedIds ||
+                                        cand.isHiddenArtist(hidden) ||
+                                        musicIsFanEditVariant(cand.title) ||
+                                        (avoidedLangs.isNotEmpty() && musicDetectLanguage(cand.title, cand.artist) in avoidedLangs)
+                                }.distinctBy { it.videoId }
+                                .dedupeCanonicalSongs()
+                        }.take(100)
+
+                    if (combinedPool.isEmpty()) return@collectLatest
+                    val ranked =
+                        musicBrain
+                            .rankTracks(combinedPool, "heavy_rotation")
+                            .dedupeCanonicalSongs()
+                            .prioritizeDistinctArtists()
+                            .take(26)
+                    if (ranked.isNotEmpty()) {
+                        _uiState.update { it.copy(speedDialTracks = ranked) }
                     }
+                }
             }
         }
 
@@ -205,31 +259,65 @@ class MusicViewModel
         @Volatile
         private var quickPicksComposed = false
 
+        private suspend fun currentHistorySnapshot(): List<MusicTrack> =
+            _uiState.value.history.ifEmpty {
+                withContext(PerformanceDispatcher.diskIO) {
+                    runCatching { playlistRepository.history.firstOrNull().orEmpty() }.getOrDefault(emptyList())
+                }
+            }
+
+        private suspend fun filterPlayableSeeds(tracks: List<MusicTrack>): List<MusicTrack> {
+            if (tracks.isEmpty()) return emptyList()
+            val skipped = runCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
+            val hidden = musicBrain.hiddenArtists.value
+            val avoidedLangs = musicBrain.avoidedLanguagesNow()
+            return tracks
+                .audioMusicOnly()
+                .filterNot { cand ->
+                    cand.videoId in skipped ||
+                        cand.isHiddenArtist(hidden) ||
+                        (avoidedLangs.isNotEmpty() && musicDetectLanguage(cand.title, cand.artist) in avoidedLangs)
+                }
+        }
+
         /**
-         * Desktop-style Quick Picks: one related lane per seed (current track +
-         * distinct-artist history) ranked on the comfort surface, plus a charts
-         * discovery lane, round-robin interleaved so fresh content always lands.
+         * Desktop-style Quick Picks: one related lane per seed (filtering out clones of the
+         * seed's own artist when different-creator similar tracks exist) plus balanced favorite
+         * & similar-artist lanes and a small charts discovery garnish.
          */
         private suspend fun rebuildQuickPicks(current: MusicTrack?) {
             try {
-                val history =
-                    playlistRepository.history
-                        .firstOrNull()
-                        .orEmpty()
-                        .audioMusicOnly()
+                val skippedIds = runCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
+                val avoidedLangs = musicBrain.avoidedLanguagesNow()
+                val hidden = musicBrain.hiddenArtists.value
+                val history = filterPlayableSeeds(currentHistorySnapshot())
                 val favorites =
-                    runCatching { playlistRepository.favorites.firstOrNull().orEmpty() }
-                        .getOrDefault(emptyList())
-                        .audioMusicOnly()
+                    filterPlayableSeeds(
+                        withContext(PerformanceDispatcher.diskIO) {
+                            runCatching { playlistRepository.favorites.firstOrNull().orEmpty() }.getOrDefault(emptyList())
+                        },
+                    )
+                val verifiedCurrent =
+                    current?.takeIf {
+                        it.videoId.isNotBlank() &&
+                            it.videoId !in skippedIds &&
+                            !it.isHiddenArtist(hidden) &&
+                            (avoidedLangs.isEmpty() || musicDetectLanguage(it.title, it.artist) !in avoidedLangs)
+                    }
                 // Liked tracks join the seed pool after history: recency leads, but
                 // saved taste keeps seeding even when recent history is noisy.
-                val seeds = MusicQuickPicks.selectSeeds(current, history + favorites)
+                val seeds = MusicQuickPicks.selectSeeds(verifiedCurrent, history + favorites, excludedSeedIds = skippedIds)
 
                 val (relatedLanes, artistResult) =
                     kotlinx.coroutines.coroutineScope {
                         val relatedJobs =
                             seeds.map { seed ->
-                                async(PerformanceDispatcher.networkIO) { cachedRelatedLane(seed.videoId, seed.primaryArtistKey(), seed) }
+                                async(PerformanceDispatcher.networkIO) {
+                                    val lane = cachedRelatedLane(seed.videoId, seed.primaryArtistKey(), seed)
+                                    // Prefer similar songs from DIFFERENT creators so playing a song
+                                    // never floods Quick Picks with more songs by that same artist.
+                                    lane.filterNot { cand -> cand.sharesArtistWith(seed) }.ifEmpty { lane }
+                                }
                             }
                         val artistJob =
                             async(PerformanceDispatcher.networkIO) {
@@ -273,14 +361,14 @@ class MusicViewModel
                         if (discoveryLane != null) add(MusicQuickPicks.DISCOVERY_MAX_PICKS)
                     }
 
-                val excluded = seeds.map { it.videoId }.toSet()
-                val avoidedLangs = musicBrain.avoidedLanguagesNow()
+                val excluded = seeds.map { it.videoId }.toSet() + skippedIds
                 val mixed =
                     MusicQuickPicks.interleave(
                         lanes = lanes,
                         limit = MusicQuickPicks.TARGET,
                         excludedIds = excluded,
                         laneCaps = laneCaps,
+                        maxPerArtist = 2,
                         excludedTracks = seeds,
                         avoidedLanguages = avoidedLangs,
                     )
@@ -309,7 +397,10 @@ class MusicViewModel
             key: String,
             fetch: suspend () -> V?,
         ): V? {
-            if (size >= SESSION_CACHE_LIMIT) clear()
+            while (size >= SESSION_CACHE_LIMIT) {
+                val victim = entries.firstOrNull { it.value.isCompleted }?.key ?: keys.firstOrNull() ?: break
+                remove(victim)
+            }
             val deferred =
                 computeIfAbsent(key) {
                     viewModelScope.async(PerformanceDispatcher.networkIO, start = CoroutineStart.LAZY) {
@@ -371,9 +462,10 @@ class MusicViewModel
             val topArtists = musicBrain.topArtistKeys(MusicQuickPicks.ARTIST_LANE_COUNT)
             if (topArtists.isEmpty()) return ArtistLanes(emptyList(), emptyList())
 
-            val lanes = ArrayList<List<MusicTrack>>()
+            val ownArtistLanes = ArrayList<List<MusicTrack>>()
             val relatedPerArtist = ArrayList<List<String>>()
             val releasesPerArtist = ArrayList<List<MusicPlaylist>>()
+            var similarArtistLanes: List<List<MusicTrack>> = emptyList()
             kotlinx.coroutines.coroutineScope {
                 topArtists
                     .map { key -> async(PerformanceDispatcher.networkIO) { key to cachedArtistDetails(key) } }
@@ -382,9 +474,9 @@ class MusicViewModel
                         if (details == null) return@forEach
                         details.topTracks
                             .audioMusicOnly()
-                            .take(MusicQuickPicks.LANE_SIZE)
+                            .take(MusicQuickPicks.LANE_SIZE / 2)
                             .takeIf { it.isNotEmpty() }
-                            ?.let { lanes.add(it) }
+                            ?.let { ownArtistLanes.add(it) }
                         // Artist pages list releases newest-first, so the head of
                         // each list is that artist's latest work.
                         (details.albums.take(2) + details.singles.take(2))
@@ -399,7 +491,8 @@ class MusicViewModel
                     }
 
                 // One similar artist from each top artist's fans-also-like row in
-                // turn, so the lane isn't a single artist's neighborhood.
+                // turn, each given its own lane ahead of own-artist top tracks so
+                // Quick Picks leads with fresh similar creators instead of self-repetition.
                 val fanKeys = LinkedHashSet<String>()
                 var depth = 0
                 while (fanKeys.size < MusicQuickPicks.SIMILAR_ARTIST_COUNT && depth < 10) {
@@ -414,14 +507,20 @@ class MusicViewModel
                     depth++
                 }
 
-                val similarPool =
+                similarArtistLanes =
                     fanKeys
                         .map { key -> async(PerformanceDispatcher.networkIO) { cachedArtistDetails(key) } }
                         .awaitAll()
                         .filterNotNull()
-                        .flatMap { it.topTracks.audioMusicOnly().take(MusicQuickPicks.LANE_SIZE / 2) }
-                        .distinctBy { it.videoId }
-                if (similarPool.isNotEmpty()) lanes.add(similarPool)
+                        .map { it.topTracks.audioMusicOnly().take(MusicQuickPicks.LANE_SIZE / 2) }
+                        .filter { it.isNotEmpty() }
+            }
+
+            val lanes = ArrayList<List<MusicTrack>>(similarArtistLanes.size + ownArtistLanes.size)
+            val maxLen = maxOf(similarArtistLanes.size, ownArtistLanes.size)
+            for (i in 0 until maxLen) {
+                similarArtistLanes.getOrNull(i)?.let(lanes::add)
+                ownArtistLanes.getOrNull(i)?.let(lanes::add)
             }
 
             // Round-robin one release per artist per pass, so no artist owns the shelf.
@@ -516,17 +615,14 @@ class MusicViewModel
                         .rediscoverTracks(12)
                         .audioMusicOnly()
                         .filterNot { it.videoId in onRepeatIds }
-                val history = playlistRepository.history.firstOrNull().orEmpty()
+                val history = currentHistorySnapshot()
                 val deepCuts =
                     musicGraph
                         .deepCuts(deepCutAlbumIds(history), history, DEEP_CUT_LIMIT)
                         .audioMusicOnly()
                         .filterNot { it.videoId in onRepeatIds }
                 val playedArtistKeys = HashSet<String>()
-                history.forEach { track ->
-                    playedArtistKeys.add(track.primaryArtistKey())
-                    playedArtistKeys.add(track.artist.trim().lowercase())
-                }
+                history.forEach { track -> playedArtistKeys.addAll(track.artistIdentityKeys()) }
                 val seedArtistIds =
                     (
                         musicBrain.topArtistKeys(ARTISTS_FOR_YOU_SEEDS) +
@@ -564,7 +660,7 @@ class MusicViewModel
         private suspend fun expandDeepCutAlbums(): Boolean {
             var recorded = false
             try {
-                val history = playlistRepository.history.firstOrNull().orEmpty()
+                val history = currentHistorySnapshot()
                 musicGraph
                     .albumIdsNeedingTracks(deepCutAlbumIds(history))
                     .take(DEEP_CUT_ALBUM_FETCHES)
@@ -738,38 +834,6 @@ class MusicViewModel
                 }
             }
 
-            // 3. SECONDARY: History (Disk IO)
-            viewModelScope.launch(PerformanceDispatcher.diskIO) {
-                val history =
-                    withTimeoutOrNull(5_000L) {
-                        try {
-                            playlistRepository.history.firstOrNull() ?: emptyList()
-                        } catch (e: Exception) {
-                            emptyList()
-                        }
-                    } ?: emptyList()
-
-                if (history.isNotEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            history = history,
-                            // Raw history is only an emergency placeholder — never over a composed shelf.
-                            forYouTracks =
-                                if (it.forYouTracks.isEmpty() && !quickPicksComposed) {
-                                    history
-                                        .audioMusicOnly()
-                                        .filterNot { cand -> musicIsFanEditVariant(cand.title) }
-                                        .dedupeCanonicalSongs()
-                                        .take(24)
-                                } else {
-                                    it.forYouTracks
-                                },
-                            isLoading = false,
-                        )
-                    }
-                }
-            }
-
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
                 withTimeoutOrNull(SECONDARY_CONTENT_START_CAP_MS) { trendingJob.join() }
                 loadSecondaryContent()
@@ -826,12 +890,7 @@ class MusicViewModel
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
                 withTimeoutOrNull(12_000L) {
                     try {
-                        val history =
-                            try {
-                                playlistRepository.history.firstOrNull() ?: emptyList()
-                            } catch (e: Exception) {
-                                emptyList()
-                            }
+                        val history = filterPlayableSeeds(currentHistorySnapshot())
 
                         val query =
                             if (history.isNotEmpty()) {
@@ -967,10 +1026,7 @@ class MusicViewModel
 
         private suspend fun loadCommunityPlaylists() {
             try {
-                val history =
-                    withContext(PerformanceDispatcher.diskIO) {
-                        playlistRepository.history.firstOrNull() ?: emptyList()
-                    }.audioMusicOnly()
+                val history = filterPlayableSeeds(currentHistorySnapshot())
                 val trackSeeds = history.distinctBy { it.primaryArtistKey() }.take(COMMUNITY_TRACK_SEEDS)
                 val artistKeys =
                     musicBrain.topArtistKeys(COMMUNITY_ARTIST_SEEDS).ifEmpty {
@@ -1043,7 +1099,7 @@ class MusicViewModel
 
         private fun loadDynamicContent() {
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
-                val history = playlistRepository.history.firstOrNull() ?: emptyList()
+                val history = filterPlayableSeeds(currentHistorySnapshot())
                 val blocks = mutableListOf<SimilarToBlock>()
 
                 if (history.isNotEmpty()) {
@@ -1338,7 +1394,7 @@ class MusicViewModel
                     val detailsDeferred =
                         async(PerformanceDispatcher.networkIO) {
                             withTimeoutOrNull(10_000L) {
-                                YouTubeMusicService.fetchArtistDetails(channelId)
+                                cachedArtistDetails(channelId)
                             }
                         }
 
@@ -1448,31 +1504,27 @@ class MusicViewModel
         private suspend fun loadDailyDiscover() {
             try {
                 val seeds =
-                    withContext(PerformanceDispatcher.diskIO) {
-                        val history = playlistRepository.history.firstOrNull() ?: emptyList()
-                        history
-                            .audioMusicOnly()
-                            .shuffled()
-                            .take(5)
-                    }
+                    filterPlayableSeeds(currentHistorySnapshot())
+                        .shuffled()
+                        .take(5)
 
                 if (seeds.isEmpty()) return
 
                 val items = java.util.Collections.synchronizedList(mutableListOf<DailyDiscoverItem>())
 
                 val avoidedLangs = musicBrain.avoidedLanguagesNow()
+                val skippedIds = runCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
                 val allowFanEditsAll = seeds.any { musicIsFanEditVariant(it.title) }
                 kotlinx.coroutines.coroutineScope {
                     seeds
                         .map { seed ->
                             launch(PerformanceDispatcher.networkIO) {
                                 try {
-                                    val related =
-                                        YouTubeMusicService
-                                            .getRelatedMusic(seed.videoId, 20, audioOnly = true)
-                                            .audioMusicOnly()
+                                    val baseRelated =
+                                        cachedRelatedLane(seed.videoId, seed.primaryArtistKey(), seed)
                                             .filterNot { cand ->
                                                 cand.videoId == seed.videoId ||
+                                                    cand.videoId in skippedIds ||
                                                     seed.isSameSongOrVariant(cand) ||
                                                     (!allowFanEditsAll && musicIsFanEditVariant(cand.title)) ||
                                                     (
@@ -1480,6 +1532,7 @@ class MusicViewModel
                                                             musicDetectLanguage(cand.title, cand.artist) in avoidedLangs
                                                     )
                                             }.dedupeCanonicalSongs()
+                                    val related = baseRelated.filterNot { it.sharesArtistWith(seed) }.ifEmpty { baseRelated }
                                     val recommendation =
                                         musicBrain
                                             .rankTracks(related, "discover")
