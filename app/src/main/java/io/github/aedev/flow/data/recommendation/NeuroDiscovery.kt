@@ -14,7 +14,6 @@
 
 package io.github.aedev.flow.data.recommendation
 
-import io.github.aedev.flow.data.model.Video
 import java.util.Calendar
 
 /**
@@ -588,6 +587,7 @@ internal class NeuroDiscovery(
         depth: Int = 0,
         channelEdges: Map<String, Double> = emptyMap(),
         intent: SessionIntent = SessionIntent(),
+        forShorts: Boolean = false,
         personaProvider: (UserBrain) -> FlowPersona,
     ): List<DiscoveryQuery> {
         val persona = personaProvider(brain)
@@ -626,9 +626,32 @@ internal class NeuroDiscovery(
         addTimeContextQueries(queries, brain, bucket, selection)
         addChannelQueries(queries, brain)
         addFreshQueries(queries, selection, currentYear, brain, isMatureBrain)
-        addFormatQueries(queries, selection, brain, persona, isMatureBrain)
+        if (!forShorts) addFormatQueries(queries, selection, brain, persona, isMatureBrain)
         addExplorationQueries(queries, brain)
         if (isMatureBrain) addPreferredTopicAnchors(queries, brain)
+        if (forShorts && brain.shortsVector.topics.isNotEmpty()) {
+            brain.shortsVector.topics.entries
+                .asSequence()
+                .filter { it.value >= 0.08 && isSubstantialTopic(it.key) }
+                .sortedByDescending { it.value }
+                .take(3)
+                .forEach { (topic, weight) ->
+                    val name = NeuroScoring.stripDomainTag(topic)
+                    if (!blocked.any { name.lowercase().contains(it) } &&
+                        !NeuroScoring.hasActiveTopicRejection(name, brain.rejectionPatterns, now)
+                    ) {
+                        queries.add(
+                            DiscoveryQuery(
+                                query = buildNaturalQuery(name, brain),
+                                strategy = QueryStrategy.DEEP_DIVE,
+                                confidence = weight.coerceIn(0.45, 0.92),
+                                reasoning = "Shorts Interest: $name",
+                                clusterKey = name,
+                            ),
+                        )
+                    }
+                }
+        }
 
         // Step 4: Filter, sanitize, balance
         val filtered =
@@ -637,7 +660,9 @@ internal class NeuroDiscovery(
                     !blocked.any { b -> q.query.lowercase().contains(b) } &&
                         !NeuroScoring.hasActiveTopicRejection(q.query, brain.rejectionPatterns, now)
                 }.mapNotNull { q ->
-                    sanitizeQuery(NeuroDisplayForms.searchText(brain.displayForms, q.query))?.let { q.copy(query = it) }
+                    val allowYear = q.strategy == QueryStrategy.TRENDING
+                    sanitizeQuery(NeuroDisplayForms.searchText(brain.displayForms, q.query), allowYear = allowYear)
+                        ?.let { q.copy(query = it) }
                 }
 
         val balanced = balanceQueryStrategies(filtered, selection.uniqueTopicCount())
@@ -1264,7 +1289,10 @@ internal class NeuroDiscovery(
             else -> 2
         }
 
-    internal fun sanitizeQuery(raw: String): String? {
+    internal fun sanitizeQuery(
+        raw: String,
+        allowYear: Boolean = false,
+    ): String? {
         // A domain tag ("metal:music") tells the engine which metal; YouTube would read it as text (#907).
         val words = raw.trim().split(NeuroTokenizer.WHITESPACE_REGEX).map { it.substringBefore(':') }
         val deduped = LinkedHashSet(words)
@@ -1273,7 +1301,7 @@ internal class NeuroDiscovery(
                 val lower = word.lowercase()
                 lower.isNotEmpty() &&
                     lower !in queryNoiseWords &&
-                    !yearRegex.matches(lower)
+                    (allowYear || !yearRegex.matches(lower))
             }
         // Allow single-word queries (direct topic searches are natural)
         if (cleaned.isEmpty()) return null

@@ -510,8 +510,10 @@ fun FlowApp(
                     ) {
                         if (needsOnboarding != null) {
                             val homeViewModel: HomeViewModel = hiltViewModel(activity!!)
-                            LaunchedEffect(homeViewModel) {
-                                homeViewModel.initialize(context.applicationContext)
+                            LaunchedEffect(homeViewModel, needsOnboarding) {
+                                if (needsOnboarding == false) {
+                                    homeViewModel.initialize(context.applicationContext)
+                                }
                             }
 
                             ProvideFlowGlobalActions(
