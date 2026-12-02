@@ -45,7 +45,6 @@ import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.InvocationKind
 import kotlin.contracts.contract
 import kotlin.math.ln
-import kotlin.math.log10
 
 /**
  * Flow Neuro Engine (V10.0 — Channel Intelligence + Shorts Vector + Anti-Rec + Momentum)
@@ -157,8 +156,10 @@ class FlowNeuroEngine internal constructor(
 
         suspend fun recordFeedImpressions(ids: List<String>) = requireInstance().recordFeedImpressions(ids)
 
-        suspend fun generateDiscoveryQueries(resetDepth: Boolean = false): List<String> =
-            requireInstance().generateDiscoveryQueries(resetDepth)
+        suspend fun generateDiscoveryQueries(
+            resetDepth: Boolean = false,
+            forShorts: Boolean = false,
+        ): List<String> = requireInstance().generateDiscoveryQueries(resetDepth, forShorts)
 
         suspend fun selectRelatedSeeds(
             candidates: List<GraphSeedInput>,
@@ -470,6 +471,10 @@ class FlowNeuroEngine internal constructor(
     private var explicitCravingIntensity: Float = 0.0f
     @Volatile
     private var explicitCravingExpiresAt: Long = 0L
+    @Volatile
+    private var shortsConsecutiveSkips: Int = 0
+    @Volatile
+    private var lastDwelledShortId: String? = null
     private val recentInteractions = mutableListOf<MomentumEntry>()
 
     // IDF tracking — persisted in brain state
@@ -957,9 +962,8 @@ class FlowNeuroEngine internal constructor(
     private fun launchSave(delayMs: Long): Job =
         saveScope.launch {
             delay(delayMs)
-            brainMutex.withLock {
-                storage.save(deepFlowBookkeeping.persistable(currentUserBrain))
-            }
+            val snapshot = brainMutex.withLock { deepFlowBookkeeping.persistable(currentUserBrain) }
+            storage.save(snapshot)
             contentStore.persistIfDirty()
             categoryStore.persistIfDirty()
             coWatchStore.persistIfDirty()
@@ -1245,8 +1249,9 @@ class FlowNeuroEngine internal constructor(
     ): Double {
         val base =
             when (interactionType) {
+                // Raw clicks alone must not populate videoIds or turn unverified search clicks into confirmed watches.
                 InteractionType.CLICK -> {
-                    0.20
+                    0.0
                 }
 
                 InteractionType.LIKED -> {
@@ -1709,6 +1714,7 @@ class FlowNeuroEngine internal constructor(
 
         val now = System.currentTimeMillis()
         val explicit = explicitCravingTopic
+        val shortSkips = shortsConsecutiveSkips
         if (explicit != null && now < explicitCravingExpiresAt) {
             val isRejected = NeuroScoring.hasActiveTopicRejection(explicit, brain.rejectionPatterns, now)
             if (!isRejected) {
@@ -1717,6 +1723,7 @@ class FlowNeuroEngine internal constructor(
                     activeCravingTopic = explicit,
                     cravingIntensity = explicitCravingIntensity,
                     discoveryBias = discoveryBias,
+                    shortsConsecutiveSkips = shortSkips,
                 )
             }
         }
@@ -1731,6 +1738,7 @@ class FlowNeuroEngine internal constructor(
                 activeCravingTopic = null,
                 cravingIntensity = 0.0f,
                 discoveryBias = discoveryBias,
+                shortsConsecutiveSkips = shortSkips,
             )
         }
 
@@ -1740,7 +1748,6 @@ class FlowNeuroEngine internal constructor(
         val count = topEntry?.value ?: 0
 
         if (topTopic != null && count >= 2) {
-            val now = System.currentTimeMillis()
             val isRejected = NeuroScoring.hasActiveTopicRejection(topTopic, brain.rejectionPatterns, now)
             if (!isRejected) {
                 val intensity = (count.toFloat() / recentTopics.size.toFloat()).coerceIn(0f, 1f)
@@ -1749,6 +1756,7 @@ class FlowNeuroEngine internal constructor(
                     activeCravingTopic = topTopic,
                     cravingIntensity = intensity,
                     discoveryBias = discoveryBias,
+                    shortsConsecutiveSkips = shortSkips,
                 )
             }
         }
@@ -1758,6 +1766,7 @@ class FlowNeuroEngine internal constructor(
             activeCravingTopic = null,
             cravingIntensity = 0.0f,
             discoveryBias = discoveryBias,
+            shortsConsecutiveSkips = shortSkips,
         )
     }
 
@@ -1783,7 +1792,10 @@ class FlowNeuroEngine internal constructor(
     // DISCOVERY QUERY GENERATION
     // =================================================
 
-    suspend fun generateDiscoveryQueries(resetDepth: Boolean = false): List<String> =
+    suspend fun generateDiscoveryQueries(
+        resetDepth: Boolean = false,
+        forShorts: Boolean = false,
+    ): List<String> =
         withContext(Dispatchers.Default) {
             val deepFlow = isLearningPaused()
             withBrainLock {
@@ -1803,6 +1815,7 @@ class FlowNeuroEngine internal constructor(
                         depth = depth,
                         channelEdges = coWatchEdges(brain),
                         intent = getSessionIntent(),
+                        forShorts = forShorts,
                     ) { b -> getPersona(b) }
 
                 var candidates =
@@ -2481,6 +2494,18 @@ class FlowNeuroEngine internal constructor(
                         NeuroScoring.UNRELATED_SIMILARITY
                 }
             }
+            val profileTopTopics =
+                brain.globalVector.topics.entries
+                    .asSequence()
+                    .map { NeuroScoring.stripDomainTag(it.key) to it.value }
+                    .groupBy({ it.first }, { it.second })
+                    .mapValues { (_, values) -> values.max() }
+                    .entries
+                    .sortedByDescending { it.value }
+                    .take(3)
+                    .map { it.key }
+                    .toSet()
+
             // A Home lane under the relevance floor never fills with them; the Shorts feed, chips and channel
             // memory still place them last, as they always did.
             return@withContext NeuroScoring.applySmartDiversity(
@@ -2490,6 +2515,7 @@ class FlowNeuroEngine internal constructor(
                 isUnrelated,
                 trace,
                 dropUnrelated = minRelevance > 0.0,
+                profileTopTopics = profileTopTopics,
             )
         }
 
@@ -2597,7 +2623,8 @@ class FlowNeuroEngine internal constructor(
 
             val primaryTopic = videoVector.topics.maxByOrNull { it.value }?.key
 
-            if (primaryTopic != null) {
+            if (primaryTopic != null && lastDwelledShortId != short.id) {
+                lastDwelledShortId = short.id
                 sessionTopicHistory.add(primaryTopic)
                 while (sessionTopicHistory.size > SESSION_TOPIC_HISTORY_MAX) {
                     sessionTopicHistory.removeAt(0)
@@ -2645,7 +2672,7 @@ class FlowNeuroEngine internal constructor(
         var learningRate =
             when (interactionType) {
                 InteractionType.CLICK -> {
-                    0.03
+                    0.005
                 }
 
                 InteractionType.LIKED -> {
@@ -2796,43 +2823,68 @@ class FlowNeuroEngine internal constructor(
                     currentUserBrain.timeBucketCounts
                 }
 
-            // 3. Channel score
-            val currentChScore =
-                currentUserBrain.channelScores[video.channelId] ?: 0.5
-            val outcome = if (learningRate > 0) 1.0 else 0.0
-            val newChScore =
-                if (interactionType == InteractionType.DISLIKED) {
-                    (currentChScore * NeuroScoring.DISLIKE_CHANNEL_FACTOR).coerceAtLeast(0.01)
+            // 3. Channel score (bare clicks must not push channels over anchor threshold or wipe blank keys)
+            val newChannelScores =
+                if (interactionType == InteractionType.CLICK || video.channelId.isBlank()) {
+                    currentUserBrain.channelScores
                 } else {
-                    (currentChScore * NeuroScoring.CHANNEL_EMA_DECAY) +
-                        (outcome * NeuroScoring.CHANNEL_EMA_ALPHA)
+                    val currentChScore = currentUserBrain.channelScores[video.channelId] ?: 0.5
+                    val outcome = if (learningRate > 0) 1.0 else 0.0
+                    val effectiveAlpha =
+                        if (video.isShort) NeuroScoring.CHANNEL_EMA_ALPHA * 0.15 else NeuroScoring.CHANNEL_EMA_ALPHA
+                    val newChScore =
+                        if (interactionType == InteractionType.DISLIKED) {
+                            (currentChScore * NeuroScoring.DISLIKE_CHANNEL_FACTOR).coerceAtLeast(0.01)
+                        } else {
+                            (currentChScore * (1.0 - effectiveAlpha)) + (outcome * effectiveAlpha)
+                        }
+                    var updated = currentUserBrain.channelScores + (video.channelId to newChScore)
+                    if (updated.size > NeuroScoring.MAX_CHANNEL_SCORES) {
+                        val sorted = updated.entries.sortedBy { it.value }
+                        val keepLow = sorted.take(NeuroScoring.CHANNEL_KEEP_LOW)
+                        val keepHigh = sorted.takeLast(NeuroScoring.CHANNEL_KEEP_HIGH)
+                        val keepSet = (keepLow + keepHigh).map { it.key }.toSet()
+                        updated = updated.filter { it.key in keepSet }
+                    }
+                    updated
                 }
-            var newChannelScores =
-                currentUserBrain.channelScores +
-                    (video.channelId to newChScore)
 
-            // Channel pruning
-            if (newChannelScores.size > NeuroScoring.MAX_CHANNEL_SCORES) {
-                val sorted = newChannelScores.entries.sortedBy { it.value }
-                val keepLow = sorted.take(NeuroScoring.CHANNEL_KEEP_LOW)
-                val keepHigh = sorted.takeLast(NeuroScoring.CHANNEL_KEEP_HIGH)
-                val keepSet = (keepLow + keepHigh).map { it.key }.toSet()
-                newChannelScores =
-                    newChannelScores
-                        .filter { it.key in keepSet }
+            // Track Shorts skip fatigue separately so ShortsFeedQuotas shifts toward Discovery on rapid swipes.
+            if (video.isShort) {
+                when (interactionType) {
+                    InteractionType.SKIPPED -> {
+                        shortsConsecutiveSkips = (shortsConsecutiveSkips + 1).coerceAtMost(NeuroScoring.MAX_CONSECUTIVE_SKIPS)
+                    }
+
+                    InteractionType.WATCHED -> {
+                        if (percentWatched >= 0.50f) shortsConsecutiveSkips = 0
+                    }
+
+                    InteractionType.LIKED,
+                    InteractionType.SAVED,
+                    -> {
+                        shortsConsecutiveSkips = 0
+                    }
+
+                    else -> Unit
+                }
             }
 
-            // 4. Consecutive skips. Boredom is passive skipping; an explicit rejection says what the
-            // viewer does not want, which is no reason to make the next feed more random (#907).
+            // 4. Consecutive skips. Bare clicks do not clear skip fatigue until actual watching happens.
             val newSkips =
                 when (interactionType) {
-                    InteractionType.CLICK, InteractionType.LIKED,
-                    InteractionType.WATCHED, InteractionType.SAVED,
+                    InteractionType.LIKED,
+                    InteractionType.WATCHED,
+                    InteractionType.SAVED,
                     -> {
                         0
                     }
 
-                    // A swiped-away Short is how Shorts are browsed, not a sign of boredom with the feed (#907).
+                    InteractionType.CLICK -> {
+                        currentUserBrain.consecutiveSkips
+                    }
+
+                    // A swiped-away Short is how Shorts are browsed, not a sign of long-form feed boredom (#907).
                     InteractionType.SKIPPED -> {
                         if (video.isShort) {
                             currentUserBrain.consecutiveSkips
@@ -2989,18 +3041,19 @@ class FlowNeuroEngine internal constructor(
             }
             sessionVideoCount++
 
-            // 9. Channel topic profile update
+            // 9. Channel topic profile update (skip bare clicks & blank channels; damp Shorts velocity)
             var newChannelProfiles = currentUserBrain.channelTopicProfiles
-            if (learningRate > 0) {
+            if (learningRate > 0 && interactionType != InteractionType.CLICK && video.channelId.isNotBlank()) {
                 val channelId = video.channelId
+                val profileRate =
+                    if (video.isShort) NeuroScoring.CHANNEL_PROFILE_LEARNING_RATE * 0.15 else NeuroScoring.CHANNEL_PROFILE_LEARNING_RATE
                 val existingProfile =
                     newChannelProfiles[channelId]?.toMutableMap()
                         ?: mutableMapOf()
 
                 videoVector.topics.forEach { (topic, weight) ->
                     val current = existingProfile[topic] ?: 0.0
-                    existingProfile[topic] = current +
-                        (weight - current) * NeuroScoring.CHANNEL_PROFILE_LEARNING_RATE
+                    existingProfile[topic] = current + (weight - current) * profileRate
                 }
 
                 val profileIterator = existingProfile.iterator()
@@ -3043,8 +3096,8 @@ class FlowNeuroEngine internal constructor(
                 newChannelProfiles = mutableProfiles
             }
 
-            // 10. Engagement momentum tracking
-            if (primaryTopic != null) {
+            // 10. Engagement momentum tracking (actual watches/likes/skips, not bare opens)
+            if (primaryTopic != null && interactionType != InteractionType.CLICK) {
                 recentInteractions.add(MomentumEntry(primaryTopic, learningRate > 0))
                 while (recentInteractions.size > NeuroScoring.MOMENTUM_WINDOW) {
                     recentInteractions.removeAt(0)

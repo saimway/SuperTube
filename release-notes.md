@@ -1,22 +1,21 @@
-# SuperTube v3.0.8
+# SuperTube v3.9
 
-SuperTube v3.0.8 delivers a comprehensive upgrade to the video, Shorts, and Music recommendation engines alongside stability, memory, and responsiveness optimizations.
+SuperTube v3.9 delivers a major adaptive upgrade to the Music Speed Dial, Radio, Quick Picks, Home Video, and Shorts recommendation engines, eliminating click distortion and single-creator saturation while keeping real-time adaptation fast and responsive.
 
 ## Highlights
 
-- **Search Pollution Immunity (`FlowNeuroEngine`)**:
-  - Utility and connectivity/display test queries (such as `"4k video"`, `"8k hdr"`, `"wifi speed test"`) no longer hijack your Home or Shorts feed.
-  - Normal searches require genuine watch follow-through to promote topics broadly, decaying isolated search-only terms within 48 hours and preserving feed variety across all of your interests.
-- **Watch-Depth & Instant-Skip Learning**:
-  - Video affinity updates now scale smoothly with completion depth instead of treating shallow clicks like full watches.
-  - Immediately skipping videos, Shorts, or music tracks builds decaying negative language avoidance signals (including Bengali, Hindi, Tamil, Telugu, and transliterated regional markers) so unwanted languages drop out quickly across Home, Shorts, Music Radio, Up Next, Quick Picks, and Daily Discover.
+- **Listening-Gated Music Learning & Speed Dial Diversity**:
+  - Clicking a song in Speed Dial or Quick Picks no longer writes 0-ms history or instantly distorts your recommendations.
+  - `Media3MusicService` now records verified Music history and taste signals only after genuine listening time, while early exits (`2.5s` to `<25%`) log abandon cooldowns without rewarding the track or creator.
+  - `MusicTrack.artistIdentityKeys()` bridges channel/browse IDs, credited artists, and featured collaborations (`feat.` / `ft.`) so artist caps and spacing apply consistently across every music source.
+  - Speed Dial prioritizes one track per creator before repeats and adapts smoothly from verified listening, time-of-day patterns, favorites, and heavy rotation.
+- **Similar-Creator Music Radio & Quick Picks**:
+  - Starting Music playback or Radio counts the seed song against `MAX_TRACKS_PER_ARTIST`, enforces lead-slot artist cooldowns, filters avoided languages, and pulls in related recommendations from different creators when a seed mix is too narrow.
+  - Quick Picks reacts to verified `MusicBrainEngine.tasteVersion` updates instead of rewriting shelves on every tap, placing diverse similar-artist lanes ahead of same-artist repetition.
+- **Home Video Feed & Search Immunity (`FlowNeuroEngine`)**:
+  - Expanded utility test query detection (`bitrate`, `buffering`, `benchmark`, `sound`, `audio`, `check`, `refresh`, `rate`) and honored Search History toggles so technical test searches never hijack Home or Shorts.
+  - Video clicks (`CLICK`) no longer write topic evidence or mutate channel affinity before actual watch depth accrues, and rejection/avoidance penalties are applied after momentum/exploration boosts.
+  - Deepened Home history seed reads for real watches, enforced minimum progress thresholds on Watch Again (`>=20%`) and New To You (`>=15%`), preserved years on Trending queries, and paused impression dwell timers while the player sheet is expanded.
 - **Real-Time Shorts Adaptation**:
-  - Fixed fast swipe-aways during Shorts buffering (<4s with unknown player duration) being misclassified as 100% watched.
-  - Sub-second swipe-aways now fire abandon signals and trigger immediate background re-ranking and pruning of the unviewed Shorts tail queue (`ShortsQueueController` / `ShortsFeedPager`) without touching what is currently on screen.
-- **Music Radio, Up-Next & Variant Deduplication (`MusicBrain`)**:
-  - Radio, Quick Picks, Related/Up Next, Daily Discover, Speed Dial, and playlist suggestions now canonicalize titles to filter out currently playing songs and duplicate/unrequested fan edits (slowed+reverb, sped-up, nightcore, 8D audio, bass-boosted, loop edits).
-  - Early music skips (<25% played, including fast skips while buffering) now record song/variant cooldowns and language penalties and immediately prune matching queued automix tracks.
-  - Freshness-oriented surfaces (`Radio`, `Similar`, `Discover`, `Daily Discover`) suppress recently played tracks and diversify thin radio mixes using related artist seeds.
-- **Efficiency & Platform Cleanups**:
-  - Removed global mutex contention on `MusicCache` reads and added expiration cleanup plus bounded capacity limits.
-  - Eliminated repeated per-call `Json` serializer allocations in `YouTube` InnerTube calls and replaced hardcoded year queries in `YouTubeMusicService` with dynamic `Year.now().value`.
+  - Fixed stale state capture inside `ShortsReelEffects` so swipe progress, abandon, and dwell signals always apply to the active Short.
+  - Wired Shorts-specific consecutive skip tracking (`shortsConsecutiveSkips >= 3`) into the Fatigue Dial, omitted long-form format modifiers from Shorts discovery queries (`forShorts = true`), removed disliked Shorts from chain seeds, and enforced avoided-language filtering in `ShortsFeedAssembly`.

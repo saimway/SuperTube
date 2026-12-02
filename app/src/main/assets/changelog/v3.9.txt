@@ -1,0 +1,29 @@
+SUPERTUBE CHANGE LOG
+VERSION: 3.9
+DATE: 2026-12-02
+STATUS: release
+
+HIGHLIGHTS
+- True Music Speed Dial & Artist Diversity: clicking a song no longer distorts Speed Dial or floods Radio and Quick Picks with the same creator
+- Listening-Gated Music History: music learning and history only record after genuine playback duration instead of 0-ms clicks
+- Video Feed & Search Protection: expanded utility-query immunity (bitrate, buffering, benchmark, sound checks) and removed shallow click distortion
+- Real-Time Shorts Adaptation: fixed active-reel capture on swipes, wired Shorts-specific skip fatigue, and enforced avoided-language filtering
+
+MUSIC ENGINE & SPEED DIAL
+- Unified artist identity keys across channel IDs, artist credits, and collaborations so artist caps, spacing, and blocks cannot be bypassed
+- Speed Dial prioritizes one track per creator before repeats and adapts from heavy rotation, time-of-day rotation, favorites, and verified listening history
+- Music history and taste learning in Media3MusicService wait for verified playback thresholds instead of mutating on immediate tap
+- Early exits (2.5s to under 25%) record abandon cooldowns without counting unplayed taps as listens
+- Music Radio counts the seed track against artist caps, applies lead-slot artist cooldowns, and enriches thin mixes with related non-seed creators
+- Quick Picks reactively updates on verified MusicBrain taste changes and elevates diverse similar-artist lanes over same-artist repetition
+
+VIDEO FEED & SEARCH
+- Expanded utility test query filters (bitrate, buffering, benchmark, sound/audio checks, refresh rate) and respected Search History privacy settings
+- Shallow video clicks no longer inject topic evidence or mutate channel affinity scores before real watch progress is recorded
+- Fixed ranking score ordering so rejection, avoidance, and search-only penalties cannot be overridden by momentum boosts
+- Deepened Home history seed filtering, gated Watch Again / New To You chips on real progress, and paused Home impression dwells while player is fullscreen
+
+SHORTS & PERFORMANCE
+- Fixed ShortsReelEffects capturing stale reel state during fast swipes so progress, dwell, and abandon signals match the current Short
+- Added Shorts-specific skip fatigue tracking (shortsConsecutiveSkips), excluded disliked Shorts from sequence seeds, and skipped long-form format words in Shorts discovery
+- Applied avoided-language filtering in ShortsFeedAssembly and consolidated Home/Music observers to reduce redundant disk parses

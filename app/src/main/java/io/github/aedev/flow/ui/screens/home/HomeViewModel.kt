@@ -17,7 +17,6 @@ import io.github.aedev.flow.data.local.HomeFeedCacheRepository
 import io.github.aedev.flow.data.local.SubscriptionRepository
 import io.github.aedev.flow.data.local.ViewHistory
 import io.github.aedev.flow.data.model.Video
-import io.github.aedev.flow.data.model.toVideo
 import io.github.aedev.flow.data.recommendation.ChannelMemoryRepository
 import io.github.aedev.flow.data.recommendation.FeedExclusions
 import io.github.aedev.flow.data.recommendation.FlowNeuroEngine
@@ -146,6 +145,7 @@ class HomeViewModel
         private val channelMetadataEnrichmentInFlight =
             java.util.concurrent.ConcurrentHashMap
                 .newKeySet<String>()
+        private val channelMetadataAttempts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
         private val _uiState = MutableStateFlow(HomeUiState())
         val uiState: StateFlow<HomeUiState> =
@@ -297,14 +297,29 @@ class HomeViewModel
                             viewModelScope.launch(PerformanceDispatcher.networkIO) {
                                 persistentHomeFeedCache.deleteVideo(event.videoId)
                             }
+                            val suppressedChannel =
+                                event.channelId.isNotBlank() &&
+                                    event.channelId in feedExclusions().suppressedChannelIds
                             _uiState.update { state ->
                                 state.copy(
-                                    videos = state.videos.filter { it.id != event.videoId },
-                                    shorts = state.shorts.filter { it.id != event.videoId },
+                                    videos =
+                                        state.videos.filterNot {
+                                            it.id == event.videoId || (suppressedChannel && it.channelId == event.channelId)
+                                        },
+                                    shorts =
+                                        state.shorts.filterNot {
+                                            it.id == event.videoId || (suppressedChannel && it.channelId == event.channelId)
+                                        },
                                 )
                             }
-                            // Full clear — topic signals changed, discovery queries will differ
-                            shortsRepository.clearCaches()
+                            // Preserve active Shorts pager so in-session real-time adaptation keeps its pool.
+                            viewModelScope.launch {
+                                shortsRepository.adaptInRealTime(
+                                    shouldDrop = {
+                                        it.id == event.videoId || (suppressedChannel && it.channelId == event.channelId)
+                                    },
+                                )
+                            }
                         }
 
                         is FeedInvalidationBus.Event.MarkedWatched -> {
@@ -617,7 +632,8 @@ class HomeViewModel
                                     // ── Related-graph lane: harvest /next neighbours of recent positives ──
                                     val deferredRelated =
                                         async {
-                                            val seedInputs = if (forceRefresh) feedSources.historySeedInputs().shuffled() else feedSources.historySeedInputs()
+                                            val rawSeeds = feedSources.historySeedInputs()
+                                            val seedInputs = if (forceRefresh) rawSeeds.shuffled() else rawSeeds
                                             val longTermInputs = feedSources.longTermSeedInputs()
                                             val seedIds = FlowNeuroEngine.selectRelatedSeeds(seedInputs, MAX_RELATED_SEEDS, longTermInputs)
                                             feedSources.fetchRelatedGraph(seedInputs + longTermInputs, seedIds, ::cacheFilters)
@@ -981,9 +997,11 @@ class HomeViewModel
                                 Log.d(TAG, "Wave 2 merged ${wave2Ranked.size} extra candidates")
                             }
                         } catch (cancellation: CancellationException) {
-                            // Leaving Home cancelled it, not a reload: load-more asks them instead.
-                            // Any that finished come back from the page cache without a request.
-                            if (generation == feedGeneration) discoveryQueries.addAll(wave2Queries)
+                            // Leaving Home cancelled it, not a reload: load-more asks them instead
+                            // without re-appending duplicate queries on repeated visibility toggles.
+                            if (generation == feedGeneration) {
+                                wave2Queries.forEach { q -> if (q !in discoveryQueries) discoveryQueries.add(q) }
+                            }
                             throw cancellation
                         } catch (error: Exception) {
                             Log.d(TAG, "Wave 2 failed: ${error.message}")
@@ -1480,7 +1498,11 @@ class HomeViewModel
 
         fun enrichChannelMetadataIfMissing(video: Video) {
             val videoId = video.id
-            if (!video.needsChannelMetadata() || !channelMetadataEnrichmentInFlight.add(videoId)) return
+            if (!video.needsChannelMetadata()) return
+            val attempts = channelMetadataAttempts[videoId] ?: 0
+            if (attempts >= 2 || !channelMetadataEnrichmentInFlight.add(videoId)) return
+            channelMetadataAttempts[videoId] = attempts + 1
+            if (channelMetadataAttempts.size > 512) channelMetadataAttempts.clear()
 
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
                 try {
@@ -1490,6 +1512,7 @@ class HomeViewModel
                             .firstOrNull()
                             ?: return@launch
                     if (enriched == video) return@launch
+                    channelMetadataAttempts.remove(videoId)
 
                     _uiState.update { state ->
                         val updated =

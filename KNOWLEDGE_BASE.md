@@ -11,7 +11,7 @@
 * **Project:** SuperTube (formerly Flow) — An Android video & music player with Netflix-style movies, YouTube client, local media, lyrics, sync, and recommendation engine.
 * **Flavors:** `github` (in-app updater enabled) and `foss` (no updater).
 * **Package Name / Application ID:** `io.github.aedev.flow` / `com.supertube`
-* **Current Version:** `3.0.4` (`versionCode = 23`, `versionName = "3.0.4"`)
+* **Current Version:** `3.9` (`versionCode = 29`, `versionName = "3.9"`)
 * **Repository:** `saimway/SuperTube` (`origin/main`)
 
 ### ⚠️ Critical Hardware Constraint: ZERO LOCAL GRADLE BUILDS
@@ -19,6 +19,12 @@
 * **NEVER execute `./gradlew` commands locally** (`./gradlew assemble`, `test`, `build`, etc.). Doing so causes an immediate Out-Of-Memory (OOM) crash and freezes the device.
 * **All builds, tests, and packaging MUST run remotely in GitHub Actions CI**.
 * Termux is strictly used for code diagnosis, file edits, git operations (`git commit`, `git push`), and artifact downloading via `gh`.
+
+### 🚀 Critical Git Push Rule: ALWAYS Use `git` CLI — NEVER Batch/Split for GitHub MCP
+* **DO NOT use GitHub MCP (`push_files` / `create_or_update_file`) to push code changes or large files.** MCP requires inlining entire files inside JSON tool-call outputs, which wastes massive tokens, forces multi-commit batching, and fails with `null` arguments on large files (`>= 80–100 KB`).
+* **NEVER split source files (e.g., `HomeViewModel.kt`, `FlowNeuroEngine.kt`) just to fit MCP payload limits.** Keep source files whole unless an architectural change is genuinely needed.
+* **ALWAYS push all changes at once in a single commit via `git` CLI** (`git commit` + `git push origin main`).
+* If `git`, `gh`, or GitHub authentication is missing or not yet logged in in Termux, **ask the user right away to install/authenticate (`pkg install -y git gh && gh auth login`)** instead of wasting turns on MCP workarounds.
 
 ---
 
