@@ -17,7 +17,19 @@ data class MusicRankInput(
     val canonicalKey: String = "",
     val language: String? = null,
     val isFanEdit: Boolean = false,
-)
+    val artistAliases: Set<String> = emptySet(),
+) {
+    internal fun identityKeys(): Set<String> =
+        when {
+            artistAliases.isNotEmpty() -> {
+                if (artistKey.isNotEmpty() && artistKey !in artistAliases) artistAliases + artistKey else artistAliases
+            }
+
+            artistKey.isNotEmpty() -> setOf(artistKey)
+
+            else -> emptySet()
+        }
+}
 
 /** Per-surface term weights. Surfaces not listed fall through to the balanced default. */
 internal data class MusicSurfaceWeights(
@@ -136,18 +148,20 @@ internal object MusicBrainRanker {
         surface: String,
         nowMs: Long,
     ): Double {
-        val artist = input.artistKey
-        val fam = brain.artistAffinity[artist]?.score ?: 0.0
+        val keys = input.identityKeys()
+        val fam = keys.mapNotNull { brain.artistAffinity[it]?.score }.maxOrNull() ?: 0.0
         val act = squash(baseLevelActivation(brain, input.trackId, nowMs))
-        val rot = (brain.recentRotation[artist] ?: 0.0).coerceIn(0.0, 1.0)
+        val rot = keys.mapNotNull { brain.recentRotation[it] }.maxOrNull()?.coerceIn(0.0, 1.0) ?: 0.0
         val prox = (input.genre?.let { brain.genreAffinity[it] } ?: 0.0).coerceIn(0.0, 1.0)
-        val cooc = coocScore(brain, artist, anchors)
+        val cooc = keys.maxOfOrNull { coocScore(brain, it, anchors) } ?: 0.0
         val ctx = contextScore(brain, bucket, input.genre)
-        val novel = if (artist.isEmpty() || artist in brain.seenArtists) 0.0 else 1.0
+        val isSeen = keys.any { it in brain.seenArtists }
+        val novel = if (keys.isEmpty() || isSeen) 0.0 else 1.0
         val discovery = w.discovery * novel * brain.discoveryAppetite
 
         val base = w.fam * fam + w.act * act + w.rot * rot + w.prox * prox + w.cooc * cooc + w.ctx * ctx + discovery
-        val cooldown = if (isInDislikeCooldown(brain, artist, nowMs)) MusicBrainParams.DISLIKE_COOLDOWN_MULTIPLIER else 1.0
+        val cooldown =
+            if (keys.any { isInDislikeCooldown(brain, it, nowMs) }) MusicBrainParams.DISLIKE_COOLDOWN_MULTIPLIER else 1.0
         val skipCooldown =
             if (MusicBrainLearn.isTrackInSkipCooldown(brain, input.trackId, input.canonicalKey, nowMs)) {
                 MusicBrainParams.SKIP_TRACK_COOLDOWN_MULTIPLIER
@@ -201,7 +215,7 @@ internal object MusicBrainRanker {
         input: MusicRankInput,
         anchors: List<String>,
     ): Boolean =
-        coocScore(brain, input.artistKey, anchors) > 0.0 ||
+        input.identityKeys().any { coocScore(brain, it, anchors) > 0.0 } ||
             (input.genre?.let { brain.genreAffinity[it] } ?: 0.0) > MusicBrainParams.ADJACENT_GENRE_THRESHOLD
 
     /**
@@ -228,28 +242,64 @@ internal object MusicBrainRanker {
                         .thenBy { inputs[it].isFanEdit }
                         .thenBy { it },
                 )
-                .filterNot { brain.isArtistBlocked(inputs[it].artistKey) }
+                .filterNot { idx -> inputs[idx].identityKeys().any { brain.isArtistBlocked(it) } }
 
         val (suppressed, primary) =
             order.partition { idx ->
                 val inp = inputs[idx]
-                isInDislikeCooldown(brain, inp.artistKey, nowMs) ||
+                val keys = inp.identityKeys()
+                keys.any { isInDislikeCooldown(brain, it, nowMs) } ||
                     MusicBrainLearn.isTrackInSkipCooldown(brain, inp.trackId, inp.canonicalKey, nowMs) ||
                     MusicBrainLearn.languagePenaltyMultiplier(brain, inp.language, nowMs) <= 0.15
             }
 
         val target = surfaceTargetNovelty(surface, brain.discoveryAppetite)
-        val novel = primary.filter { inputs[it].artistKey.isNotEmpty() && inputs[it].artistKey !in brain.seenArtists }.toSet()
+        val novel =
+            primary
+                .filter { idx ->
+                    val keys = inputs[idx].identityKeys()
+                    keys.isNotEmpty() && keys.none { it in brain.seenArtists }
+                }.toSet()
         val adjacent = primary.filter { it in novel && isTasteAdjacent(brain, inputs[it], anchors) }.toSet()
         val composed = composeToRatio(primary, novel, adjacent, target)
 
+        val surfaceOrdered =
+            if (surface == SURFACE_HEAVY_ROTATION) {
+                prioritizeOnePerArtist(composed, inputs)
+            } else {
+                composed
+            }
+
         val maxRun =
-            if (surface == SURFACE_RADIO) {
+            if (surface == SURFACE_RADIO || surface == SURFACE_HEAVY_ROTATION) {
                 MusicBrainParams.RADIO_MAX_CONSECUTIVE_ARTIST
             } else {
                 MusicBrainParams.MAX_CONSECUTIVE_ARTIST
             }
-        return spreadArtists(composed + suppressed, inputs, maxRun)
+        return spreadArtists(surfaceOrdered + suppressed, inputs, maxRun)
+    }
+
+    /** Places each distinct artist's highest-ranked track before secondary repeats on Speed Dial. */
+    private fun prioritizeOnePerArtist(
+        order: List<Int>,
+        inputs: List<MusicRankInput>,
+    ): List<Int> {
+        if (order.size <= 1) return order
+        val seenArtists = HashSet<String>()
+        val firstWave = ArrayList<Int>(order.size)
+        val overflow = ArrayList<Int>()
+        for (idx in order) {
+            val keys = inputs[idx].identityKeys()
+            if (keys.isEmpty() || keys.none { it in seenArtists }) {
+                seenArtists.addAll(keys)
+                firstWave.add(idx)
+            } else {
+                overflow.add(idx)
+            }
+        }
+        if (overflow.isEmpty()) return firstWave
+        firstWave.addAll(overflow)
+        return firstWave
     }
 
     /** Interleave familiar and novel picks toward the target ratio, adjacent novelty first. */
@@ -293,24 +343,50 @@ internal object MusicBrainRanker {
         inputs: List<MusicRankInput>,
         maxRun: Int = MusicBrainParams.MAX_CONSECUTIVE_ARTIST,
         previousArtist: String? = null,
+        previousArtists: Set<String> = emptySet(),
+        leadCooldownArtists: Set<String> = emptySet(),
+        leadCooldownSlots: Int = 0,
     ): List<Int> {
         val remaining = ArrayDeque(order)
         val result = ArrayList<Int>(order.size)
-        var lastArtist: String? = previousArtist?.takeIf { it.isNotEmpty() }
-        var run = if (lastArtist != null) maxRun else 0
+        var lastArtistKeys: Set<String> =
+            buildSet {
+                previousArtist?.takeIf { it.isNotEmpty() }?.let(::add)
+                addAll(previousArtists)
+            }
+        var run = if (lastArtistKeys.isNotEmpty()) maxRun else 0
+
+        fun overlaps(
+            keys: Set<String>,
+            other: Set<String>,
+        ): Boolean = keys.isNotEmpty() && other.isNotEmpty() && keys.any { it in other }
+
         while (remaining.isNotEmpty()) {
+            val slot = result.size
+            val avoidLead = slot < leadCooldownSlots && leadCooldownArtists.isNotEmpty()
+            val avoidLast = run >= maxRun && lastArtistKeys.isNotEmpty()
             var pos = 0
-            if (run >= maxRun && !lastArtist.isNullOrEmpty()) {
-                val alt = remaining.indexOfFirst { inputs[it].artistKey != lastArtist }
-                if (alt >= 0) pos = alt
+            if (avoidLead || avoidLast) {
+                val bestAlt =
+                    remaining.indexOfFirst { idx ->
+                        val keys = inputs[idx].identityKeys()
+                        (!avoidLast || !overlaps(keys, lastArtistKeys)) &&
+                            (!avoidLead || !overlaps(keys, leadCooldownArtists))
+                    }
+                if (bestAlt >= 0) {
+                    pos = bestAlt
+                } else if (avoidLast) {
+                    val lastAlt = remaining.indexOfFirst { !overlaps(inputs[it].identityKeys(), lastArtistKeys) }
+                    if (lastAlt >= 0) pos = lastAlt
+                }
             }
             val idx = remaining.removeAt(pos)
-            val artist = inputs[idx].artistKey
-            if (artist.isNotEmpty() && artist == lastArtist) {
+            val keys = inputs[idx].identityKeys()
+            if (overlaps(keys, lastArtistKeys)) {
                 run += 1
             } else {
                 run = 1
-                lastArtist = artist
+                lastArtistKeys = keys
             }
             result.add(idx)
         }

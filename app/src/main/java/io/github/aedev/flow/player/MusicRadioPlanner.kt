@@ -2,6 +2,7 @@ package io.github.aedev.flow.player
 
 import io.github.aedev.flow.data.localmedia.LocalMediaIds
 import io.github.aedev.flow.data.music.model.MusicTrack
+import io.github.aedev.flow.data.music.model.artistIdentityKeys
 import io.github.aedev.flow.data.music.model.dedupeCanonicalSongs
 import io.github.aedev.flow.data.music.model.isSameSongOrVariant
 import io.github.aedev.flow.data.music.model.musicDetectLanguage
@@ -74,21 +75,24 @@ internal object MusicRadioPlanner {
         seedTrack: MusicTrack? = null,
         queueTracks: List<MusicTrack> = emptyList(),
         avoidedLanguages: Set<String> = emptySet(),
-    ): List<MusicTrack> =
-        capArtists(
+    ): List<MusicTrack> {
+        val heldTracks =
+            buildList {
+                if (seedTrack != null) add(seedTrack)
+                addAll(queueTracks)
+            }.distinctBy { it.videoId }
+        return capArtists(
             filterCandidates(
                 candidates = candidates,
                 currentId = currentId,
                 blockedIds = queueIds,
-                excludedTracks = buildList {
-                    if (seedTrack != null) add(seedTrack)
-                    addAll(queueTracks)
-                },
+                excludedTracks = heldTracks,
                 allowFanEdits = seedTrack?.let { musicIsFanEditVariant(it.title) } == true,
                 avoidedLanguages = avoidedLanguages,
             ),
-            emptyMap(),
+            expandedArtistCounts(heldTracks),
         ).take(MAX_POOL_SIZE)
+    }
 
     private fun filterCandidates(
         candidates: List<MusicTrack>,
@@ -121,7 +125,7 @@ internal object MusicRadioPlanner {
     /**
      * Drops an artist's surplus tracks, keeping the order it was handed. Ranking and artist spread
      * run first, so the survivors are that artist's best-placed entries rather than an arbitrary
-     * two.
+     * two. Matches across both browseId and normalized artist names so missing IDs never slip past.
      */
     private fun capArtists(
         tracks: List<MusicTrack>,
@@ -129,15 +133,31 @@ internal object MusicRadioPlanner {
     ): List<MusicTrack> {
         val counts = HashMap(alreadyHeld)
         return tracks.filter { track ->
-            val key = track.primaryArtistKey()
-            val held = counts.getOrDefault(key, 0)
+            val keys = track.artistIdentityKeys()
+            val held = keys.maxOfOrNull { counts[it] ?: 0 } ?: 0
             if (held >= MAX_TRACKS_PER_ARTIST) {
                 false
             } else {
-                counts[key] = held + 1
+                val next = held + 1
+                for (key in keys) {
+                    counts[key] = maxOf(counts[key] ?: 0, next)
+                }
                 true
             }
         }
+    }
+
+    private fun expandedArtistCounts(tracks: List<MusicTrack>): Map<String, Int> {
+        if (tracks.isEmpty()) return emptyMap()
+        val counts = HashMap<String, Int>()
+        for (track in tracks) {
+            val keys = track.artistIdentityKeys()
+            val next = (keys.maxOfOrNull { counts[it] ?: 0 } ?: 0) + 1
+            for (key in keys) {
+                counts[key] = maxOf(counts[key] ?: 0, next)
+            }
+        }
+        return counts
     }
 
     fun artistCounts(tracks: List<MusicTrack>): Map<String, Int> = tracks.groupingBy { it.primaryArtistKey() }.eachCount()
@@ -155,21 +175,23 @@ internal object MusicRadioPlanner {
         val room = MAX_POOL_SIZE - existing.size
         if (room <= 0) return existing
         val existingIds = existing.mapTo(HashSet()) { it.videoId }
+        val heldTracks =
+            buildList {
+                if (seedTrack != null) add(seedTrack)
+                addAll(queueTracks)
+                addAll(existing)
+            }.distinctBy { it.videoId }
         val fresh =
             capArtists(
                 filterCandidates(
                     candidates = incoming,
                     currentId = currentId,
                     blockedIds = queueIds + existingIds,
-                    excludedTracks = buildList {
-                        if (seedTrack != null) add(seedTrack)
-                        addAll(queueTracks)
-                        addAll(existing)
-                    },
+                    excludedTracks = heldTracks,
                     allowFanEdits = seedTrack?.let { musicIsFanEditVariant(it.title) } == true,
                     avoidedLanguages = avoidedLanguages,
                 ),
-                artistCounts(existing),
+                expandedArtistCounts(heldTracks),
             ).take(room)
         return if (fresh.isEmpty()) existing else existing + fresh
     }

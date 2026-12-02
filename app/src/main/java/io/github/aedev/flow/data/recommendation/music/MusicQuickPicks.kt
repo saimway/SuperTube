@@ -7,6 +7,7 @@
 package io.github.aedev.flow.data.recommendation.music
 
 import io.github.aedev.flow.data.music.model.MusicTrack
+import io.github.aedev.flow.data.music.model.artistIdentityKeys
 import io.github.aedev.flow.data.music.model.isSameSongOrVariant
 import io.github.aedev.flow.data.music.model.musicDetectLanguage
 import io.github.aedev.flow.data.music.model.musicIsFanEditVariant
@@ -39,25 +40,29 @@ object MusicQuickPicks {
     const val MAX_PER_ARTIST = 3
 
     /**
-     * Seed selection: the currently playing track always leads, then history
-     * newest-first with one seed per distinct artist; topped up with repeats
-     * only when the history is too narrow to fill the quota.
+     * Seed selection: the currently playing track leads when present, then history
+     * newest-first with one seed per distinct artist (bridged across browseId and
+     * display-name keys); topped up with repeats only when history is narrow.
      */
     fun selectSeeds(
         current: MusicTrack?,
         history: List<MusicTrack>,
         limit: Int = SEED_LIMIT,
+        excludedSeedIds: Set<String> = emptySet(),
     ): List<MusicTrack> {
         val candidates =
             (listOfNotNull(current) + history)
-                .filter { it.videoId.isNotBlank() }
+                .filter { it.videoId.isNotBlank() && it.videoId !in excludedSeedIds }
                 .distinctBy { it.videoId }
         val seeds = ArrayList<MusicTrack>(limit)
         val usedArtists = HashSet<String>()
         for (candidate in candidates) {
             if (seeds.size >= limit) break
-            val key = candidate.primaryArtistKey()
-            if (key.isEmpty() || usedArtists.add(key)) seeds.add(candidate)
+            val keys = candidate.artistIdentityKeys()
+            if (keys.isEmpty() || keys.none { it in usedArtists }) {
+                usedArtists.addAll(keys)
+                seeds.add(candidate)
+            }
         }
         if (seeds.size < limit) {
             for (candidate in candidates) {
@@ -114,8 +119,8 @@ object MusicQuickPicks {
                     ) {
                         continue
                     }
-                    val artistKey = candidate.primaryArtistKey()
-                    if (artistKey.isNotEmpty() && (artistCounts[artistKey] ?: 0) >= maxPerArtist) continue
+                    val keys = candidate.artistIdentityKeys()
+                    if (keys.any { (artistCounts[it] ?: 0) >= maxPerArtist }) continue
                     seen.add(candidate.videoId)
                     pick = candidate
                     break
@@ -124,8 +129,10 @@ object MusicQuickPicks {
                 if (pick != null) {
                     result.add(pick)
                     picked[i]++
-                    pick.primaryArtistKey().takeIf { it.isNotEmpty() }?.let {
-                        artistCounts[it] = (artistCounts[it] ?: 0) + 1
+                    val keys = pick.artistIdentityKeys()
+                    val nextCount = (keys.maxOfOrNull { artistCounts[it] ?: 0 } ?: 0) + 1
+                    for (key in keys) {
+                        artistCounts[key] = maxOf(artistCounts[key] ?: 0, nextCount)
                     }
                     progressed = true
                 }

@@ -421,6 +421,38 @@ internal object MusicBrainLearn {
                 entry.setValue(entry.value.copy(artistKey = sig.artistKey))
             }
         }
+        val coocEntries = brain.artistCooc.entries.filter { (pair, _) -> pair.startsWith("$nameKey|") || pair.endsWith("|$nameKey") }
+        for ((pair, w) in coocEntries) {
+            brain.artistCooc.remove(pair)
+            val other = if (pair.startsWith("$nameKey|")) pair.removePrefix("$nameKey|") else pair.removeSuffix("|$nameKey")
+            if (other.isNotEmpty() && other != sig.artistKey) {
+                val mergedKey = musicPairKey(sig.artistKey, other)
+                brain.artistCooc[mergedKey] = (brain.artistCooc[mergedKey] ?: 0.0) + w
+            }
+        }
+        brain.artistRelated.remove(nameKey)?.let { rels ->
+            val existing = brain.artistRelated[sig.artistKey].orEmpty()
+            val merged =
+                (existing + rels)
+                    .filter { it.isNotEmpty() && it != sig.artistKey }
+                    .distinct()
+                    .take(MusicBrainParams.ARTIST_RELATED_EDGES)
+            if (merged.isNotEmpty()) brain.artistRelated[sig.artistKey] = merged.toMutableList()
+        }
+        brain.artistRelated.values.forEach { list ->
+            var replaced = false
+            for (i in list.indices) {
+                if (list[i] == nameKey) {
+                    list[i] = sig.artistKey
+                    replaced = true
+                }
+            }
+            if (replaced) {
+                val deduped = list.filter { it.isNotEmpty() }.distinct()
+                list.clear()
+                list.addAll(deduped)
+            }
+        }
     }
 
     private fun <K> keepTopBy(

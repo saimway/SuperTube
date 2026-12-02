@@ -298,4 +298,34 @@ class MusicBrainRankerTest {
         assertThat(order.first()).isEqualTo(3)
         assertThat(order.last()).isIn(listOf(0, 1))
     }
+
+    @Test
+    fun `speed dial heavy rotation prioritizes distinct creators and bridges artist aliases`() {
+        val brain = brainWithFavorite("UCfav", plays = 20)
+        val inputs =
+            listOf(
+                MusicRankInput(
+                    trackId = "f1",
+                    artistKey = "UCfav",
+                    artistAliases = setOf("UCfav", "the weeknd"),
+                ),
+                MusicRankInput(
+                    trackId = "f2",
+                    artistKey = "the weeknd",
+                    artistAliases = setOf("UCfav", "the weeknd"),
+                ),
+                MusicRankInput(
+                    trackId = "f3",
+                    artistKey = "UCfav",
+                    artistAliases = setOf("UCfav", "the weeknd"),
+                ),
+                MusicRankInput(trackId = "o1", artistKey = "UCother1"),
+                MusicRankInput(trackId = "o2", artistKey = "UCother2"),
+            )
+        val order = MusicBrainRanker.rank(brain, inputs, MusicBrainRanker.SURFACE_HEAVY_ROTATION, now)
+        val topThreeIds = order.take(3).map { inputs[it].trackId }
+
+        assertThat(topThreeIds).containsAtLeast("o1", "o2")
+        assertThat(topThreeIds.count { it.startsWith("f") }).isEqualTo(1)
+    }
 }

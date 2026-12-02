@@ -251,5 +251,5 @@ object MusicBrainParams {
 
     // Backfill
     const val BACKFILL_MAX_ROWS = 3000
-    const val BACKFILL_UNKNOWN_PROGRESS = 0.6
+    const val BACKFILL_UNKNOWN_PROGRESS = 0.25
 }

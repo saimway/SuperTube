@@ -1,6 +1,7 @@
 package io.github.aedev.flow.player
 
 import com.google.common.truth.Truth.assertThat
+import io.github.aedev.flow.data.music.model.MusicArtist
 import io.github.aedev.flow.data.music.model.MusicTrack
 import org.junit.Test
 
@@ -318,5 +319,55 @@ class MusicRadioPlannerTest {
                 avoidedLanguages = setOf("bn"),
             )
         assertThat(grown.map { it.videoId }).containsExactly("new1", "new2").inOrder()
+    }
+
+    @Test
+    fun `seedPool counts seedTrack against per-artist cap across browseId and artist name`() {
+        val seed =
+            MusicTrack(
+                videoId = "s0",
+                title = "Song Zero",
+                artist = "The Weeknd",
+                channelId = "UCw",
+                thumbnailUrl = "",
+                duration = 200,
+            )
+        val nameOnlySameArtist =
+            MusicTrack(
+                videoId = "c1",
+                title = "Song One",
+                artist = "The Weeknd",
+                artists = listOf(MusicArtist("The Weeknd")),
+                thumbnailUrl = "",
+                duration = 200,
+            )
+        val idKeyedSameArtist =
+            MusicTrack(
+                videoId = "c2",
+                title = "Song Two",
+                artist = "The Weeknd",
+                channelId = "UCw",
+                thumbnailUrl = "",
+                duration = 200,
+            )
+        val differentArtist =
+            MusicTrack(
+                videoId = "o1",
+                title = "Midnight City",
+                artist = "M83",
+                channelId = "UCm83",
+                thumbnailUrl = "",
+                duration = 240,
+            )
+
+        val pool =
+            MusicRadioPlanner.seedPool(
+                candidates = listOf(nameOnlySameArtist, idKeyedSameArtist, differentArtist),
+                currentId = seed.videoId,
+                queueIds = emptySet(),
+                seedTrack = seed,
+            )
+
+        assertThat(pool.map { it.videoId }).containsExactly("c1", "o1").inOrder()
     }
 }
