@@ -268,6 +268,18 @@ object VideoCodecUtils {
         return (preferred + DEFAULT_VIDEO_MIME_TYPES.filterNot { it in preferred }).toTypedArray()
     }
 
+    fun itagFromStream(stream: VideoStream): Int? {
+        val url =
+            try {
+                stream.content.takeIf { it.isNotBlank() } ?: stream.url ?: ""
+            } catch (_: Exception) {
+                ""
+            }
+        return itagFromUrl(url)
+            ?: itagFromId(stream)
+            ?: runCatching { stream.itagItem?.itag?.takeIf { it > 0 } }.getOrNull()
+    }
+
     private fun itagFromUrl(url: String): Int? {
         if (url.isBlank()) return null
         return try {

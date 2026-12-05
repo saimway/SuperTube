@@ -370,6 +370,7 @@ class PlayerPreferences(
         val DEFAULT_QUALITY_WIFI = device(stringPreferencesKey("default_quality_wifi"))
         val DEFAULT_QUALITY_CELLULAR = device(stringPreferencesKey("default_quality_cellular"))
         val DEFAULT_VIDEO_CODEC = device(stringPreferencesKey("default_video_codec"))
+        val HDR_MODE = device(stringPreferencesKey("hdr_mode"))
         val FALLBACK_VIDEO_CODEC = device(stringPreferencesKey("fallback_video_codec"))
         val TILT_FULLSCREEN_ROTATION_LOCKED = device(booleanPreferencesKey("tilt_fullscreen_rotation_locked"))
         val RESUME_FROM_HEADPHONES = device(booleanPreferencesKey("resume_from_headphones"))
@@ -521,6 +522,9 @@ class PlayerPreferences(
     companion object {
         /** Names of the keys that moved to the device store, for the one-time copy. */
         internal val DEVICE_KEY_NAMES: Set<String> get() = DeviceKeys.NAMES
+
+        @Volatile
+        private var deepFlowCache: Pair<Boolean, Long>? = null
     }
 
     // Grid item size preference
@@ -1638,6 +1642,18 @@ class PlayerPreferences(
     suspend fun setFallbackVideoCodec(codec: VideoCodec) {
         context.devicePreferencesDataStore.edit { preferences ->
             preferences[DeviceKeys.FALLBACK_VIDEO_CODEC] = codec.label
+        }
+    }
+
+    val hdrMode: Flow<HdrMode> =
+        context.devicePreferencesDataStore.data
+            .map { preferences ->
+                HdrMode.fromString(preferences[DeviceKeys.HDR_MODE] ?: HdrMode.AUTO.name)
+            }
+
+    suspend fun setHdrMode(mode: HdrMode) {
+        context.devicePreferencesDataStore.edit { preferences ->
+            preferences[DeviceKeys.HDR_MODE] = mode.name
         }
     }
 
@@ -4053,20 +4069,23 @@ class PlayerPreferences(
     }
 
     suspend fun setDeepFlowActive(enabled: Boolean) {
+        val now = System.currentTimeMillis()
         context.playerPreferencesDataStore.edit { preferences ->
             preferences[Keys.DEEP_FLOW_ACTIVE] = enabled
             if (enabled) {
-                preferences[Keys.DEEP_FLOW_ACTIVATED_AT] = System.currentTimeMillis()
+                preferences[Keys.DEEP_FLOW_ACTIVATED_AT] = now
             } else {
                 preferences[Keys.DEEP_FLOW_ACTIVATED_AT] = 0L
             }
         }
+        deepFlowCache = null
     }
 
     suspend fun setDeepFlowExpireHours(hours: Int) {
         context.playerPreferencesDataStore.edit { preferences ->
             preferences[Keys.DEEP_FLOW_EXPIRE_HOURS] = hours
         }
+        deepFlowCache = null
     }
 
     // AUTO-BACKUP SETTINGS
@@ -4121,16 +4140,29 @@ class PlayerPreferences(
         watchHistoryPaused.first() || (isDeepFlowCurrentlyActive() && !isDeepFlowSaveToHistoryEnabled())
 
     suspend fun isDeepFlowCurrentlyActive(): Boolean {
+        val now = System.currentTimeMillis()
+        deepFlowCache?.let { (active, expiresAtMs) ->
+            if (!active) return false
+            if (expiresAtMs == Long.MAX_VALUE || now < expiresAtMs) return true
+        }
         val prefs = context.playerPreferencesDataStore.data.first()
         val active = prefs[Keys.DEEP_FLOW_ACTIVE] ?: false
-        if (!active) return false
+        if (!active) {
+            deepFlowCache = false to Long.MAX_VALUE
+            return false
+        }
         val activatedAt = prefs[Keys.DEEP_FLOW_ACTIVATED_AT] ?: 0L
         val expireHours = prefs[Keys.DEEP_FLOW_EXPIRE_HOURS] ?: 4
-        if (expireHours == DEEP_FLOW_NEVER_EXPIRES_HOURS) return true
-        val elapsedHours = (System.currentTimeMillis() - activatedAt) / 3_600_000.0
-        val stillActive = elapsedHours < expireHours
+        if (expireHours == DEEP_FLOW_NEVER_EXPIRES_HOURS) {
+            deepFlowCache = true to Long.MAX_VALUE
+            return true
+        }
+        val expiresAtMs = activatedAt + expireHours * 3_600_000L
+        val stillActive = now < expiresAtMs
         if (!stillActive) {
             setDeepFlowActive(false)
+        } else {
+            deepFlowCache = true to expiresAtMs
         }
         return stillActive
     }
@@ -4329,6 +4361,17 @@ enum class VideoCodec(
 
     companion object {
         fun fromString(label: String): VideoCodec = values().find { it.label == label } ?: H264
+    }
+}
+
+enum class HdrMode {
+    AUTO,
+    ON,
+    OFF,
+    ;
+
+    companion object {
+        fun fromString(name: String): HdrMode = entries.find { it.name == name } ?: AUTO
     }
 }
 

@@ -69,6 +69,7 @@ internal class ShortsFeedPager(
     }
 
     private val lock = Mutex()
+    private val stateLock = Any()
     private val pools = ShortsFeedLane.entries.associateWith { ArrayDeque<ShortsLaneItem>() }
     private val usedIds = LinkedHashSet<String>()
     private var recentChannels: List<String> = emptyList()
@@ -100,7 +101,7 @@ internal class ShortsFeedPager(
     suspend fun open(startVideoId: String?): List<ShortVideo> =
         lock.withLock {
             profile = context.profile()
-            val seedInputs = context.seedInputs() + sessionSeeds.values
+            val seedInputs = context.seedInputs() + synchronized(stateLock) { sessionSeeds.values.toList() }
             requestCounter.set(0)
             coroutineScope {
                 listOf(
@@ -115,7 +116,9 @@ internal class ShortsFeedPager(
             // The tapped reel opens the queue even when no lane returned it.
             val tapped =
                 page.firstOrNull { it.id == startVideoId } ?: ShortVideo(id = startVideoId, thumbnailUrl = reelPosterUrl(startVideoId))
-            usedIds += startVideoId
+            synchronized(stateLock) {
+                usedIds += startVideoId
+            }
             listOf(tapped) + page.filterNot { it.id == startVideoId }
         }
 
@@ -133,39 +136,55 @@ internal class ShortsFeedPager(
     /** Opens a chain from [short] now and returns its first page, for the caller to interleave. */
     suspend fun chainFrom(short: ShortVideo): List<ShortVideo> =
         lock.withLock {
-            sessionSeeds[short.id] = ShortsSeedInput(short.id, short.channelId, ShortsSeedSource.WANT_MORE, nowMillis())
+            synchronized(stateLock) {
+                sessionSeeds[short.id] = ShortsSeedInput(short.id, short.channelId, ShortsSeedSource.WANT_MORE, nowMillis())
+            }
             val chain = SeedChain(short.id)
             chains.addFirst(chain)
             val batch = advance(chain) ?: return@withLock emptyList()
             val filters = context.filters()
-            batch
-                .filter { it.id !in usedIds && it.id !in filters.watchedIds && it.id !in filters.suppressedIds }
-                .take(pageSize)
-                .also { page -> usedIds += page.map { it.id } }
+            synchronized(stateLock) {
+                batch
+                    .filter { it.id !in usedIds && it.id !in filters.watchedIds && it.id !in filters.suppressedIds }
+                    .take(pageSize)
+                    .also { page -> page.forEach { usedIds += it.id } }
+            }
         }
 
     /** A reel the user dwelt on: a weak seed for later chains this session. */
     fun noteDwell(short: ShortVideo) {
-        if (short.id.isBlank() || sessionSeeds.containsKey(short.id)) return
-        sessionSeeds[short.id] = ShortsSeedInput(short.id, short.channelId, ShortsSeedSource.FEED, nowMillis())
-        while (sessionSeeds.size > SESSION_SEEDS_MAX) sessionSeeds.remove(sessionSeeds.keys.first())
+        if (short.id.isBlank()) return
+        synchronized(stateLock) {
+            if (sessionSeeds.containsKey(short.id)) return
+            sessionSeeds[short.id] = ShortsSeedInput(short.id, short.channelId, ShortsSeedSource.FEED, nowMillis())
+            while (sessionSeeds.size > SESSION_SEEDS_MAX) sessionSeeds.remove(sessionSeeds.keys.first())
+        }
     }
 
     /** The unserved lane heads, for a persistent reserve that opens the next session instantly. */
     fun reserveTail(max: Int): List<ShortsLaneItem> =
-        ShortsFeedLane.entries
-            .flatMap { lane -> pools.getValue(lane).take(max / ShortsFeedLane.entries.size) }
-            .take(max)
+        synchronized(stateLock) {
+            ShortsFeedLane.entries
+                .flatMap { lane -> pools.getValue(lane).take(max / ShortsFeedLane.entries.size) }
+                .take(max)
+        }
 
     fun restoreReserve(items: List<ShortsLaneItem>) {
-        items.forEach { item -> if (item.short.id !in usedIds) pools.getValue(item.lane).addLast(item) }
+        synchronized(stateLock) {
+            items.forEach { item -> if (item.short.id !in usedIds) pools.getValue(item.lane).addLast(item) }
+        }
     }
 
-    fun poolSizes(): Map<ShortsFeedLane, Int> = pools.mapValues { (_, pool) -> pool.size }
+    fun poolSizes(): Map<ShortsFeedLane, Int> =
+        synchronized(stateLock) {
+            pools.mapValues { (_, pool) -> pool.size }
+        }
 
     fun evictChannel(channelId: String) {
         if (channelId.isBlank()) return
-        pools.values.forEach { pool -> pool.removeAll { it.short.channelId == channelId } }
+        synchronized(stateLock) {
+            pools.values.forEach { pool -> pool.removeAll { it.short.channelId == channelId } }
+        }
     }
 
     /**
@@ -177,13 +196,15 @@ internal class ShortsFeedPager(
         shouldDrop: (ShortVideo) -> Boolean,
         rerank: Boolean = false,
     ) = lock.withLock {
-        pools.values.forEach { pool ->
-            val it = pool.iterator()
-            while (it.hasNext()) {
-                val item = it.next()
-                if (shouldDrop(item.short)) {
-                    usedIds += item.short.id
-                    it.remove()
+        synchronized(stateLock) {
+            pools.values.forEach { pool ->
+                val it = pool.iterator()
+                while (it.hasNext()) {
+                    val item = it.next()
+                    if (shouldDrop(item.short)) {
+                        usedIds += item.short.id
+                        it.remove()
+                    }
                 }
             }
         }
@@ -191,13 +212,16 @@ internal class ShortsFeedPager(
         profile = context.profile()
         queryIndex = queries.size
         listOf(ShortsFeedLane.DISCOVERY, ShortsFeedLane.EXPLORE).forEach { lane ->
-            val pool = pools.getValue(lane)
-            if (pool.size < 2) return@forEach
-            val byId = pool.associateBy { it.short.id }
-            val ranked = engine.rank(pool.map { it.short.toVideo() }, profile.subscribedChannelIds)
+            val snapshot = synchronized(stateLock) { pools.getValue(lane).toList() }
+            if (snapshot.size < 2) return@forEach
+            val byId = snapshot.associateBy { it.short.id }
+            val ranked = engine.rank(snapshot.map { it.short.toVideo() }, profile.subscribedChannelIds)
             if (ranked.isNotEmpty()) {
-                pool.clear()
-                ranked.mapNotNull { byId[it.id] }.forEach(pool::addLast)
+                synchronized(stateLock) {
+                    val pool = pools.getValue(lane)
+                    pool.clear()
+                    ranked.mapNotNull { byId[it.id] }.forEach(pool::addLast)
+                }
             }
         }
     }
@@ -226,17 +250,23 @@ internal class ShortsFeedPager(
 
     private suspend fun assemble(): List<ShortVideo> {
         val filters = context.filters()
+        val (snapshotPools, snapshotUsedIds) =
+            synchronized(stateLock) {
+                pools.mapValues { (_, pool) -> pool.toList() } to usedIds.toSet()
+            }
         val assembly =
             assembleShortsPage(
-                pools = pools.mapValues { (_, pool) -> pool.toList() },
+                pools = snapshotPools,
                 quotas = shortsFeedQuotas(pageSize, profile),
                 targetSize = pageSize,
                 filters = filters,
-                usedIds = usedIds,
+                usedIds = snapshotUsedIds,
                 recentChannels = recentChannels,
             )
-        pools.values.forEach { pool -> pool.removeAll { it.short.id in assembly.consumed } }
-        usedIds += assembly.consumed
+        synchronized(stateLock) {
+            pools.values.forEach { pool -> pool.removeAll { it.short.id in assembly.consumed } }
+            usedIds += assembly.consumed
+        }
         val page = assembly.page.map { it.short }
         if (page.isNotEmpty()) {
             pagesServed++
@@ -276,7 +306,7 @@ internal class ShortsFeedPager(
     private suspend fun refillRelated() {
         chains.removeAll { !it.hasMore }
         if (chains.isEmpty()) {
-            val seedInputs = context.seedInputs() + sessionSeeds.values
+            val seedInputs = context.seedInputs() + synchronized(stateLock) { sessionSeeds.values.toList() }
             engine.selectSeeds(seedInputs, 1).forEach { chains.addLast(SeedChain(it)) }
         }
         val chain = chains.firstOrNull() ?: return
@@ -376,8 +406,8 @@ internal class ShortsFeedPager(
         reels: List<ShortVideo>,
         seedId: String? = null,
     ) {
-        val pool = pools.getValue(lane)
-        synchronized(pool) {
+        synchronized(stateLock) {
+            val pool = pools.getValue(lane)
             val queued = pool.mapTo(HashSet()) { it.short.id }
             reels.forEach { reel ->
                 if (reel.id.isNotBlank() && reel.id !in usedIds && queued.add(reel.id)) pool.addLast(ShortsLaneItem(reel, lane, seedId))

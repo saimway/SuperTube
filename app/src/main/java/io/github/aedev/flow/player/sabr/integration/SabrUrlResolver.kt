@@ -3,6 +3,7 @@ package io.github.aedev.flow.player.sabr.integration
 import android.net.Uri
 import android.util.Log
 import io.github.aedev.flow.innertube.models.response.PlayerResponse
+import io.github.aedev.flow.player.hdr.VideoHdrRegistry
 import io.github.aedev.flow.player.sabr.core.SabrBase64
 import io.github.aedev.flow.player.stream.VideoCodecUtils
 
@@ -31,6 +32,7 @@ data class SabrStreamInfo(
     val clientNameId: Int = SabrClientIdentity.WEB_CLIENT_NAME_ID,
     val clientVersion: String = "",
     val clientUserAgent: String = "",
+    val isVideoHdr: Boolean = false,
 )
 
 object SabrUrlResolver {
@@ -62,6 +64,7 @@ object SabrUrlResolver {
         injectedPoToken: String? = null,
         injectedVisitorData: String? = null,
         audioTrackId: String? = null,
+        allowHdr: Boolean = true,
     ): SabrStreamInfo? {
         val streamingData = playerResponse.streamingData ?: return null
         val sabrUrl = streamingData.serverAbrStreamingUrl
@@ -89,7 +92,7 @@ object SabrUrlResolver {
         val audioFormats = adaptiveFormats.filter { it.isAudio }
         val videoFormats = adaptiveFormats.filter { !it.isAudio }
 
-        val selectedVideo = selectBestVideo(videoFormats, preferredCodec)
+        val selectedVideo = selectBestVideo(videoFormats, preferredCodec, allowHdr)
         val selectedAudio = selectedVideo?.let { selectBestAudio(audioFormats, it, audioTrackId) }
 
         if (selectedAudio == null || selectedVideo == null) {
@@ -141,6 +144,7 @@ object SabrUrlResolver {
             videoMimeType = selectedVideo.mimeType,
             audioTrackId = selectedAudio.audioTrack?.id.orEmpty(),
             videoHeight = selectedVideo.height ?: 0,
+            isVideoHdr = VideoHdrRegistry.isHdrFormat(selectedVideo),
         )
     }
 
@@ -151,6 +155,7 @@ object SabrUrlResolver {
         injectedPoToken: String? = null,
         injectedVisitorData: String? = null,
         audioTrackId: String? = null,
+        allowHdr: Boolean = true,
     ): SabrStreamInfo? {
         val streamingData = playerResponse.streamingData ?: return null
         val sabrUrl = streamingData.serverAbrStreamingUrl ?: return null
@@ -169,7 +174,7 @@ object SabrUrlResolver {
         val audioFormats = adaptiveFormats.filter { it.isAudio }
         val videoFormats = adaptiveFormats.filter { !it.isAudio }
 
-        val selectedVideo = selectVideoForHeight(videoFormats, targetHeight, preferredCodec) ?: return null
+        val selectedVideo = selectVideoForHeight(videoFormats, targetHeight, preferredCodec, allowHdr) ?: return null
         val selectedAudio = selectBestAudio(audioFormats, selectedVideo, audioTrackId) ?: return null
 
         val durationMs =
@@ -201,6 +206,7 @@ object SabrUrlResolver {
             audioTrackId = selectedAudio.audioTrack?.id.orEmpty(),
             targetHeight = targetHeight,
             videoHeight = selectedVideo.height ?: targetHeight,
+            isVideoHdr = VideoHdrRegistry.isHdrFormat(selectedVideo),
         )
     }
 
@@ -287,13 +293,23 @@ object SabrUrlResolver {
         return audioPool.maxByOrNull { it.bitrate }
     }
 
+    private fun filterByHdrPreference(
+        videoFormats: List<PlayerResponse.StreamingData.Format>,
+        allowHdr: Boolean,
+    ): List<PlayerResponse.StreamingData.Format> {
+        if (allowHdr) return videoFormats
+        return videoFormats.filterNot(VideoHdrRegistry::isHdrFormat).ifEmpty { videoFormats }
+    }
+
     private fun selectBestVideo(
         videoFormats: List<PlayerResponse.StreamingData.Format>,
         preferredCodec: String?,
+        allowHdr: Boolean,
     ): PlayerResponse.StreamingData.Format? =
-        videoFormats
+        filterByHdrPreference(videoFormats, allowHdr)
             .sortedWith(
                 compareByDescending<PlayerResponse.StreamingData.Format> { it.height ?: 0 }
+                    .thenBy { if (allowHdr) !VideoHdrRegistry.isHdrFormat(it) else false }
                     .thenBy {
                         VideoCodecUtils.codecRankWithPreference(
                             VideoCodecUtils.codecKeyFromMimeType(it.mimeType),
@@ -306,39 +322,58 @@ object SabrUrlResolver {
         videoFormats: List<PlayerResponse.StreamingData.Format>,
         targetHeight: Int,
         preferredCodec: String?,
+        allowHdr: Boolean,
     ): PlayerResponse.StreamingData.Format? {
+        val pool = filterByHdrPreference(videoFormats, allowHdr)
         // Walk the preference in order so a video without the preferred codec still lands on the
         // user's fallback at the requested height instead of dropping to the itag table.
         for (codecKey in VideoCodecUtils.codecPriorityList(preferredCodec)) {
-            videoFormats
+            pool
                 .filter { it.height == targetHeight && VideoCodecUtils.codecKeyFromMimeType(it.mimeType) == codecKey }
-                .maxByOrNull { it.averageBitrate ?: it.bitrate }
+                .sortedWith(
+                    compareBy<PlayerResponse.StreamingData.Format> {
+                        if (allowHdr) !VideoHdrRegistry.isHdrFormat(it) else false
+                    }.thenByDescending { it.averageBitrate ?: it.bitrate },
+                ).firstOrNull()
                 ?.let { return it }
         }
 
         val preferredItags = PREFERRED_VIDEO_ITAGS_BY_HEIGHT[targetHeight]
         if (preferredItags != null) {
-            for (itag in preferredItags) {
-                videoFormats.find { it.itag == itag }?.let { return it }
-            }
-        }
-
-        val anyAtHeight =
-            videoFormats
-                .filter { it.height == targetHeight }
-                .sortedWith(
-                    compareBy<PlayerResponse.StreamingData.Format> {
+            if (allowHdr) {
+                pool
+                    .filter { it.height == targetHeight && VideoHdrRegistry.isHdrFormat(it) }
+                    .sortedBy {
                         VideoCodecUtils.codecRankWithPreference(
                             VideoCodecUtils.codecKeyFromMimeType(it.mimeType),
                             preferredCodec,
                         )
-                    }.thenByDescending { it.averageBitrate ?: it.bitrate },
+                    }.firstOrNull()
+                    ?.let { return it }
+            }
+            for (itag in preferredItags) {
+                pool.find { it.itag == itag }?.let { return it }
+            }
+        }
+
+        val anyAtHeight =
+            pool
+                .filter { it.height == targetHeight }
+                .sortedWith(
+                    compareBy<PlayerResponse.StreamingData.Format> { if (allowHdr) !VideoHdrRegistry.isHdrFormat(it) else false }
+                        .thenBy {
+                            VideoCodecUtils.codecRankWithPreference(
+                                VideoCodecUtils.codecKeyFromMimeType(it.mimeType),
+                                preferredCodec,
+                            )
+                        }.thenByDescending { it.averageBitrate ?: it.bitrate },
                 ).firstOrNull()
         if (anyAtHeight != null) return anyAtHeight
 
-        return videoFormats
+        return pool
             .sortedWith(
                 compareBy<PlayerResponse.StreamingData.Format> { kotlin.math.abs((it.height ?: 0) - targetHeight) }
+                    .thenBy { if (allowHdr) !VideoHdrRegistry.isHdrFormat(it) else false }
                     .thenBy {
                         VideoCodecUtils.codecRankWithPreference(
                             VideoCodecUtils.codecKeyFromMimeType(it.mimeType),

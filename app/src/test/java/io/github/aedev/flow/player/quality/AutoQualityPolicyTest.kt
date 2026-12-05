@@ -71,4 +71,17 @@ class AutoQualityPolicyTest {
 
         assertThat(VideoCodecUtils.codecKeyFromStream(next!!)).isEqualTo("h264")
     }
+
+    @Test
+    fun `initialPick honors allowHdr preference between HDR and SDR at matching height`() {
+        val hdr1080 = vp9(1080, 6_000_000, hdr = true)
+        val sdr1080 = vp9(1080, 4_000_000, hdr = false)
+        val pool = listOf(hdr1080, sdr1080)
+
+        val pickedWithHdr = AutoQualityPolicy.initialPick(pool, 12_000_000L, "vp9", allowHdr = true)
+        val pickedWithoutHdr = AutoQualityPolicy.initialPick(pool, 12_000_000L, "vp9", allowHdr = false)
+
+        assertThat(pickedWithHdr).isSameInstanceAs(hdr1080)
+        assertThat(pickedWithoutHdr).isSameInstanceAs(sdr1080)
+    }
 }

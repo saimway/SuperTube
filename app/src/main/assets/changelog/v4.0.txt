@@ -1,0 +1,25 @@
+SUPERTUBE CHANGE LOG
+VERSION: 4.0
+DATE: 2026-12-05
+STATUS: release
+
+HIGHLIGHTS
+- True End-to-End HDR10 & HLG Playback: automatically enabled on HDR displays with full Media3 ColorInfo metadata, SurfaceView HDR output, distinct HDR quality badges, and customizable HDR playback settings (Auto, Always, Off)
+- Refined Recommendation Algorithms: eliminated craving/topic-stopping double-counting and triple rejection evaluations, fixed cold-start channel lookup, tightened discovery query sanitization and blocking accuracy, and upgraded Music fallback ranking
+- Deeper Performance & Battery Optimizations: removed 5-second idle CPU wakeups during paused playback, eliminated O(N²) diversity/shuffle/deduplication hot paths, batched Home cache SQL lookups in Room transactions, and stopped per-frame queue/slider allocations
+
+HDR PLAYBACK & PLAYER
+- Preserved InnerTube color primaries, transfer characteristics (ST.2084 PQ / ARIB STD-B67 HLG), and matrix metadata across VideoStream bridging and Media3 Dashmanifest ColorInfo construction (BT.2020 limited range, 10-bit)
+- Separated SDR and HDR streams and SABR formats cleanly across quality options, adaptive ladders, and auto quality selection so HDR and SDR qualities never collide or mix inside one AdaptationSet
+- Added HDR badges across the grouped/flat quality selector and player quality pill, plus automatic Hardware Composer SurfaceView routing for true HDR output on supported displays (configurable under Settings > Quality > HDR playback)
+
+RECOMMENDATION ENGINE & MUSIC
+- Eliminated redundant triple rejection-pattern evaluations and double-counted craving/topic-stopping boosts in NeuroScoring, and upgraded videoChannelLookup to bounded LRU tracking
+- Fixed FlowNeuroEngine sessionTopicHistory synchronization, channel-profile-aware feature caching, single-pass language detection, and O(N) bootstrap map updates
+- Stripped domain colons and rejected/blocked terms consistently in NeuroDiscovery queries while fixing word-boundary topic blocking
+- Upgraded MusicRecommendationAlgorithm to leverage cached Home Quick Picks and artist/popularity-ranked fallback mixes, optimized dedupeCanonicalSongs and spreadArtists, migrated MusicTimeBucket to java.time, and hardened MusicViewModel coalesced fetches against CancellationException swallowing
+
+EFFICIENCY & BATTERY
+- Removed idle 5-second coroutine wakeups in PlaybackTracker and EnhancedMusicPlayerManager while paused
+- Reused native Path instances and eliminated 4 Hz coroutine churn in Music player progress sliders, deferred QueuePullUpSheet offset/corner state out of composition, and gated warm lyrics buffering spinners on visibility
+- Converted HomeFeedCacheRepository metadata lookups to indexed SQL IN queries wrapped in atomic Room transactions, deduplicated Home subscription/disliked DB reads, synchronized ShortsFeedPager state transitions, and cached Deep Flow status checks

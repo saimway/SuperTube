@@ -58,6 +58,9 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Run unit tests
+        run: ./gradlew :app:testGithubDebugUnitTest --build-cache --stacktrace
+
       - name: Build release APK
         run: |
           set -o pipefail

@@ -155,4 +155,26 @@ class VideoSurfacePolicyTest {
         assertThat(VideoSurfacePolicy.shouldWatchFirstFrame(false, false, isAudioOnly = false, isLive = true)).isFalse()
         assertThat(VideoSurfacePolicy.shouldWatchFirstFrame(true, false, isAudioOnly = false, isLive = false)).isFalse()
     }
+
+    @Test
+    fun `hdr playback enables SurfaceView and surface wait on pre-Android 14 devices`() {
+        assertThat(VideoSurfacePolicy.usesSurfaceView(Build.VERSION_CODES.TIRAMISU, hdrEnabled = true)).isTrue()
+        assertThat(VideoSurfacePolicy.usesSurfaceView(Build.VERSION_CODES.TIRAMISU, hdrEnabled = false)).isFalse()
+        assertThat(
+            VideoSurfacePolicy.canRestoreVideoOutput(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                isDisplayInteractive = true,
+                isSurfaceValid = false,
+                hdrEnabled = true,
+            ),
+        ).isFalse()
+        assertThat(
+            VideoSurfacePolicy.canRestoreVideoOutput(
+                sdkInt = Build.VERSION_CODES.TIRAMISU,
+                isDisplayInteractive = true,
+                isSurfaceValid = true,
+                hdrEnabled = true,
+            ),
+        ).isTrue()
+    }
 }

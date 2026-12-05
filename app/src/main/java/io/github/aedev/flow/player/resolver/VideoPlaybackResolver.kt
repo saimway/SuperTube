@@ -10,6 +10,7 @@ import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistTracker
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import io.github.aedev.flow.player.config.PlayerConfig
+import io.github.aedev.flow.player.hdr.VideoHdrRegistry
 import io.github.aedev.flow.player.stream.StreamProcessor
 import io.github.aedev.flow.player.stream.VideoCodecUtils
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -261,6 +262,14 @@ class VideoPlaybackResolver(
                 stream,
             )}p, delivery=$deliveryMethod, videoOnly=${stream.isVideoOnly}",
         )
+
+        if (VideoHdrRegistry.isHdrStream(stream) &&
+            stream.isVideoOnly &&
+            durationSeconds > 0 &&
+            AdaptiveDashManifest.canDescribe(stream)
+        ) {
+            createLadderSource(listOf(stream), durationSeconds)?.let { return it }
+        }
 
         return try {
             when (deliveryMethod) {

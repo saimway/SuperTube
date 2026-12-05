@@ -14,7 +14,7 @@
 
 package io.github.aedev.flow.data.recommendation
 
-import java.util.Calendar
+import java.time.Year
 
 /**
  * Smart Discovery Query Engine V4.
@@ -592,7 +592,7 @@ internal class NeuroDiscovery(
     ): List<DiscoveryQuery> {
         val persona = personaProvider(brain)
         val blocked = brain.blockedTopics
-        val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+        val currentYear = Year.now().value
         val isMatureBrain = brain.totalInteractions > 50
 
         // Step 1: Analyze topic maturity
@@ -623,12 +623,12 @@ internal class NeuroDiscovery(
         addDirectQueries(queries, selection, brain, isMatureBrain, depth)
         addCombinationQueries(queries, selection, brain, isMatureBrain, now)
         addAffinityQueries(queries, brain)
-        addTimeContextQueries(queries, brain, bucket, selection)
-        addChannelQueries(queries, brain)
+        addTimeContextQueries(queries, brain, bucket, selection, now)
+        addChannelQueries(queries, brain, now)
         addFreshQueries(queries, selection, currentYear, brain, isMatureBrain)
         if (!forShorts) addFormatQueries(queries, selection, brain, persona, isMatureBrain)
-        addExplorationQueries(queries, brain)
-        if (isMatureBrain) addPreferredTopicAnchors(queries, brain)
+        addExplorationQueries(queries, brain, now)
+        if (isMatureBrain) addPreferredTopicAnchors(queries, brain, now)
         if (forShorts && brain.shortsVector.topics.isNotEmpty()) {
             brain.shortsVector.topics.entries
                 .asSequence()
@@ -846,6 +846,7 @@ internal class NeuroDiscovery(
         brain: UserBrain,
         bucket: TimeBucket,
         selection: TopicSelection,
+        now: Long,
     ) {
         val timeVector = brain.timeVectors[bucket] ?: return
         if (timeVector.topics.isEmpty()) return
@@ -862,10 +863,15 @@ internal class NeuroDiscovery(
         // Only use time topics confirmed by global interest vector
         // This prevents spurious one-time watches from generating queries
         val globalTopics = brain.globalVector.topics
+        val blocked = brain.blockedTopics
         val confirmed =
             timeTopics.filter { topic ->
                 val globalScore = globalTopics[topic] ?: 0.0
-                globalScore > 0.10 && hasDiscoveryEvidence(topic, brain)
+                val stripped = NeuroScoring.stripDomainTag(topic)
+                globalScore > 0.10 &&
+                    hasDiscoveryEvidence(topic, brain) &&
+                    !isBlockedTopicTerm(stripped, blocked) &&
+                    !NeuroScoring.hasActiveTopicRejection(stripped, brain.rejectionPatterns, now)
             }
 
         val usableTopics = confirmed
@@ -876,12 +882,13 @@ internal class NeuroDiscovery(
         // Add top time-context interest (if different from primary)
         usableTopics.firstOrNull()?.let { timeTop ->
             if (timeTop != primaryName) {
+                val queryText = buildNaturalQuery(timeTop, brain)
                 queries.add(
                     DiscoveryQuery(
-                        timeTop,
+                        queryText,
                         QueryStrategy.CONTEXTUAL,
                         0.60,
-                        "Your ${formatBucketName(bucket)} interest: $timeTop",
+                        "Your ${formatBucketName(bucket)} interest: ${NeuroScoring.stripDomainTag(timeTop)}",
                     ),
                 )
             }
@@ -891,14 +898,18 @@ internal class NeuroDiscovery(
         if (usableTopics.size >= 2 &&
             usableTopics[0] != usableTopics[1]
         ) {
-            queries.add(
-                DiscoveryQuery(
-                    "${usableTopics[0]} ${usableTopics[1]}",
-                    QueryStrategy.CONTEXTUAL,
-                    0.50,
-                    "Time combination: ${usableTopics[0]} + ${usableTopics[1]}",
-                ),
-            )
+            val t0 = NeuroScoring.stripDomainTag(usableTopics[0])
+            val t1 = NeuroScoring.stripDomainTag(usableTopics[1])
+            if (t0 != t1) {
+                queries.add(
+                    DiscoveryQuery(
+                        "$t0 $t1",
+                        QueryStrategy.CONTEXTUAL,
+                        0.50,
+                        "Time combination: $t0 + $t1",
+                    ),
+                )
+            }
         }
     }
 
@@ -930,7 +941,9 @@ internal class NeuroDiscovery(
     private fun addChannelQueries(
         queries: MutableList<DiscoveryQuery>,
         brain: UserBrain,
+        now: Long,
     ) {
+        val blocked = brain.blockedTopics
         val topChannels =
             brain.channelScores.entries
                 .filter { it.value > 0.5 }
@@ -946,9 +959,16 @@ internal class NeuroDiscovery(
             val topTopics =
                 profile.entries
                     .sortedByDescending { it.value }
-                    .take(2)
                     .map { it.key }
-                    .filter { isSubstantialTopic(it) && hasDiscoveryEvidence(it, brain) }
+                    .filter { topic ->
+                        val stripped = NeuroScoring.stripDomainTag(topic)
+                        isSubstantialTopic(topic) &&
+                            hasDiscoveryEvidence(topic, brain) &&
+                            !isBlockedTopicTerm(stripped, blocked) &&
+                            !NeuroScoring.hasActiveTopicRejection(stripped, brain.rejectionPatterns, now)
+                    }.map { NeuroScoring.stripDomainTag(it) }
+                    .distinct()
+                    .take(2)
 
             if (topTopics.size >= 2) {
                 queries.add(
@@ -968,16 +988,21 @@ internal class NeuroDiscovery(
                 .flatMap { it.entries }
                 .groupBy { it.key }
                 .mapValues { (_, entries) -> entries.sumOf { it.value } }
-                .filter { isSubstantialTopic(it.key) && hasDiscoveryEvidence(it.key, brain) }
-                .maxByOrNull { it.value }
+                .filter { (topic, _) ->
+                    val stripped = NeuroScoring.stripDomainTag(topic)
+                    isSubstantialTopic(topic) &&
+                        hasDiscoveryEvidence(topic, brain) &&
+                        !isBlockedTopicTerm(stripped, blocked) &&
+                        !NeuroScoring.hasActiveTopicRejection(stripped, brain.rejectionPatterns, now)
+                }.maxByOrNull { it.value }
 
         if (topNiche != null) {
             queries.add(
                 DiscoveryQuery(
-                    topNiche.key,
+                    buildNaturalQuery(topNiche.key, brain),
                     QueryStrategy.CHANNEL_DISCOVERY,
                     0.50,
-                    "Top channel niche: ${topNiche.key}",
+                    "Top channel niche: ${NeuroScoring.stripDomainTag(topNiche.key)}",
                 ),
             )
         }
@@ -1091,10 +1116,11 @@ internal class NeuroDiscovery(
     private fun addExplorationQueries(
         queries: MutableList<DiscoveryQuery>,
         brain: UserBrain,
+        now: Long = System.currentTimeMillis(),
     ) {
         // Always reserve at least one exploration slot — no decay-to-zero bubble.
         val explorationBudget = if (brain.totalInteractions > 80) 1 else 2
-        explorationTopics(brain).shuffled().take(explorationBudget).forEach { topic ->
+        explorationTopics(brain, now).shuffled().take(explorationBudget).forEach { topic ->
             queries.add(
                 DiscoveryQuery(
                     buildNaturalQuery(topic, brain),
@@ -1110,10 +1136,14 @@ internal class NeuroDiscovery(
     fun explorationQueries(
         brain: UserBrain,
         limit: Int,
-    ): List<String> = explorationTopics(brain).take(limit).map { buildNaturalQuery(it, brain) }
+        now: Long = System.currentTimeMillis(),
+    ): List<String> = explorationTopics(brain, now).take(limit).map { buildNaturalQuery(it, brain) }
 
     /** The strongest adjacent topics, best first: co-watched with real interests, or taught by liked channels. */
-    private fun explorationTopics(brain: UserBrain): List<String> {
+    private fun explorationTopics(
+        brain: UserBrain,
+        now: Long = System.currentTimeMillis(),
+    ): List<String> {
         val blocked = brain.blockedTopics
 
         fun globalScore(base: String): Double {
@@ -1169,9 +1199,10 @@ internal class NeuroDiscovery(
             adjacentWeights.entries
                 .filter { (topic, _) ->
                     namesSubject(topic) &&
-                        !blocked.any { b -> topic.contains(b) || tokenizer.keyOf(topic).contains(b) } &&
+                        !isBlockedTopicTerm(topic, blocked) &&
                         tokenizer.keyOf(topic) !in blockedPhraseWords &&
-                        !tokenizer.isNoiseTopic(topic)
+                        !tokenizer.isNoiseTopic(topic) &&
+                        !NeuroScoring.hasActiveTopicRejection(topic, brain.rejectionPatterns, now)
                 }.sortedByDescending { it.value }
                 .take(6)
         return picks.map { it.key }
@@ -1181,9 +1212,24 @@ internal class NeuroDiscovery(
     // STRATEGY 9: PREFERRED TOPIC ANCHORS
     // ═══════════════════════════════════════════════
 
+    private fun isBlockedTopicTerm(
+        topic: String,
+        blockedTopics: Set<String>,
+    ): Boolean {
+        if (blockedTopics.isEmpty()) return false
+        val stripped = NeuroScoring.stripDomainTag(topic).lowercase()
+        val lemma = tokenizer.keyOf(stripped)
+        val parts = lemma.split(' ')
+        return blockedTopics.any { rawBlocked ->
+            val b = tokenizer.keyOf(rawBlocked.lowercase())
+            b.isNotEmpty() && (lemma == b || parts.contains(b) || (b.contains(' ') && lemma.contains(b)))
+        }
+    }
+
     private fun addPreferredTopicAnchors(
         queries: MutableList<DiscoveryQuery>,
         brain: UserBrain,
+        now: Long,
     ) {
         if (brain.preferredTopics.isEmpty()) return
 
@@ -1205,7 +1251,8 @@ internal class NeuroDiscovery(
                     val lemma = tokenizer.keyOf(pref)
                     NeuroText.isTopicSized(lemma) &&
                         lemma !in existingTokens &&
-                        !blocked.any { b -> lemma.contains(b) }
+                        !isBlockedTopicTerm(pref, blocked) &&
+                        !NeuroScoring.hasActiveTopicRejection(pref, brain.rejectionPatterns, now)
                 }.shuffled()
                 .take(3)
 

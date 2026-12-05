@@ -6,11 +6,17 @@ import androidx.media3.common.Player
 object VideoSurfacePolicy {
     fun usesSurfaceView(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
 
+    fun usesSurfaceView(
+        sdkInt: Int,
+        hdrEnabled: Boolean,
+    ): Boolean = hdrEnabled || usesSurfaceView(sdkInt)
+
     fun canRestoreVideoOutput(
         sdkInt: Int,
         isDisplayInteractive: Boolean,
         isSurfaceValid: Boolean,
-    ): Boolean = isDisplayInteractive && (!usesSurfaceView(sdkInt) || isSurfaceValid)
+        hdrEnabled: Boolean = false,
+    ): Boolean = isDisplayInteractive && (!usesSurfaceView(sdkInt, hdrEnabled) || isSurfaceValid)
 
     /**
      * Whether a same-position seek is needed after a destroyed video surface comes back.

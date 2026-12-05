@@ -55,8 +55,8 @@ class HomeFeedCacheRepository(
         videos: List<Video>,
         now: Long = System.currentTimeMillis(),
     ) {
-        dao.clearBucket(BUCKET_LAST_FEED)
-        dao.insertAll(
+        dao.replaceBucket(
+            BUCKET_LAST_FEED,
             videos.take(LAST_FEED_CAP).mapIndexed { index, video ->
                 video.toEntity(
                     bucket = BUCKET_LAST_FEED,
@@ -93,7 +93,7 @@ class HomeFeedCacheRepository(
         now: Long = System.currentTimeMillis(),
     ) {
         if (items.isEmpty()) return
-        dao.insertAll(
+        dao.saveReserveBatch(
             items
                 .distinctBy { it.video.id }
                 .take(RESERVE_CAP)
@@ -107,8 +107,8 @@ class HomeFeedCacheRepository(
                         expiresAt = now + RESERVE_TTL_MS,
                     )
                 },
+            RESERVE_CAP,
         )
-        dao.trimReserve(RESERVE_CAP)
     }
 
     suspend fun loadRelated(
@@ -129,21 +129,22 @@ class HomeFeedCacheRepository(
         now: Long = System.currentTimeMillis(),
     ) {
         if (seedId.isBlank() || videos.isEmpty()) return
-        dao.clearRelated(seedId)
-        dao.insertAll(
-            videos.take(RELATED_PER_SEED_CAP).mapIndexed { index, video ->
-                video.toEntity(
-                    bucket = BUCKET_RELATED,
-                    source = SOURCE_RELATED,
-                    relatedSeedId = seedId,
-                    orderIndex = index,
-                    cachedAt = now,
-                    expiresAt = now + RELATED_TTL_MS,
-                )
-            },
+        dao.replaceRelated(
+            seedId = seedId,
+            items =
+                videos.take(RELATED_PER_SEED_CAP).mapIndexed { index, video ->
+                    video.toEntity(
+                        bucket = BUCKET_RELATED,
+                        source = SOURCE_RELATED,
+                        relatedSeedId = seedId,
+                        orderIndex = index,
+                        cachedAt = now,
+                        expiresAt = now + RELATED_TTL_MS,
+                    )
+                },
+            maxPerSeed = RELATED_PER_SEED_CAP,
+            maxSeeds = RELATED_SEED_CAP,
         )
-        dao.trimRelatedSeed(seedId, RELATED_PER_SEED_CAP)
-        dao.trimRelatedSeeds(RELATED_SEED_CAP)
     }
 
     /**
@@ -155,11 +156,15 @@ class HomeFeedCacheRepository(
         now: Long = System.currentTimeMillis(),
     ): Map<String, Video> {
         if (ids.isEmpty()) return emptyMap()
-        val wanted = ids.toHashSet()
-        return dao
-            .getFreshBucket(BUCKET_VIDEO_META, now)
-            .filter { it.videoId in wanted }
-            .associate { it.videoId to it.toCachedHomeVideo().video }
+        val uniqueIds = ids.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) return emptyMap()
+        val result = HashMap<String, Video>(uniqueIds.size)
+        for (chunk in uniqueIds.chunked(SQLITE_BIND_CHUNK_SIZE)) {
+            dao.getFreshBucketForIds(BUCKET_VIDEO_META, chunk, now).forEach { entity ->
+                result[entity.videoId] = entity.toCachedHomeVideo().video
+            }
+        }
+        return result
     }
 
     suspend fun saveVideoMetadata(
@@ -167,7 +172,8 @@ class HomeFeedCacheRepository(
         now: Long = System.currentTimeMillis(),
     ) {
         if (videos.isEmpty()) return
-        dao.insertAll(
+        dao.saveBucketTrimmed(
+            BUCKET_VIDEO_META,
             videos.distinctBy { it.id }.map {
                 it.toEntity(
                     bucket = BUCKET_VIDEO_META,
@@ -178,8 +184,8 @@ class HomeFeedCacheRepository(
                     expiresAt = now + VIDEO_META_TTL_MS,
                 )
             },
+            VIDEO_META_CAP,
         )
-        dao.trimBucket(BUCKET_VIDEO_META, VIDEO_META_CAP)
     }
 
     suspend fun deleteVideo(videoId: String) {
@@ -200,9 +206,8 @@ class HomeFeedCacheRepository(
         items: List<CachedHomeVideo>,
         now: Long = System.currentTimeMillis(),
     ) {
-        dao.clearBucket(BUCKET_SHORTS_RESERVE)
-        if (items.isEmpty()) return
-        dao.insertAll(
+        dao.replaceBucket(
+            BUCKET_SHORTS_RESERVE,
             items
                 .distinctBy { it.video.id }
                 .take(SHORTS_RESERVE_CAP)
@@ -326,6 +331,7 @@ class HomeFeedCacheRepository(
         private const val RELATED_PER_SEED_CAP = 20
         private const val RELATED_SEED_CAP = 50
         private const val SHORTS_RESERVE_CAP = 120
+        private const val SQLITE_BIND_CHUNK_SIZE = 900
 
         private const val LAST_FEED_TTL_MS = 8L * 60L * 60L * 1000L
         private const val RESERVE_TTL_MS = 12L * 60L * 60L * 1000L

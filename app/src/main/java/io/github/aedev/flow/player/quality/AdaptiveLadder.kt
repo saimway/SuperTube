@@ -1,5 +1,6 @@
 package io.github.aedev.flow.player.quality
 
+import io.github.aedev.flow.player.hdr.VideoHdrRegistry
 import io.github.aedev.flow.player.resolver.AdaptiveDashManifest
 import io.github.aedev.flow.player.stream.VideoCodecUtils
 import org.schabi.newpipe.extractor.stream.VideoStream
@@ -20,11 +21,13 @@ internal object AdaptiveLadder {
         anchor ?: return emptyList()
         val codec = VideoCodecUtils.codecKeyFromStream(anchor)
         val deep = isHighBitDepth(anchor)
+        val hdrSpec = VideoHdrRegistry.colorSpecFor(anchor)
         return streams
             .filter {
                 AdaptiveDashManifest.canDescribe(it) &&
                     VideoCodecUtils.codecKeyFromStream(it) == codec &&
                     isHighBitDepth(it) == deep &&
+                    VideoHdrRegistry.colorSpecFor(it) == hdrSpec &&
                     it.format == anchor.format
             }.groupBy(VideoCodecUtils::qualityHeightFromStream)
             .values
@@ -42,19 +45,29 @@ internal object AdaptiveLadder {
         pinned: VideoStream?,
         streams: List<VideoStream>,
         preferredCodec: String?,
-    ): List<VideoStream> = if (pinned != null) emptyList() else rungs(anchorFor(streams, preferredCodec), streams)
+        allowHdr: Boolean = true,
+    ): List<VideoStream> = if (pinned != null) emptyList() else rungs(anchorFor(streams, preferredCodec, allowHdr), streams)
 
     /** The anchor of a ladder built before the video has had any bandwidth to judge by. */
     private fun anchorFor(
         streams: List<VideoStream>,
         preferredCodec: String?,
-    ): VideoStream? =
-        streams
+        allowHdr: Boolean,
+    ): VideoStream? {
+        val candidates =
+            if (allowHdr) {
+                streams
+            } else {
+                streams.filterNot(VideoHdrRegistry::isHdrStream).ifEmpty { streams }
+            }
+        return candidates
             .filter(AdaptiveDashManifest::canDescribe)
             .minWithOrNull(
                 compareBy<VideoStream> { VideoCodecUtils.codecRankWithPreference(it, preferredCodec) }
+                    .thenBy { if (allowHdr && !VideoHdrRegistry.isHdrStream(it)) 1 else 0 }
                     .thenByDescending(VideoCodecUtils::qualityHeightFromStream),
             )
+    }
 
     /** HDR and 10-bit SDR: VP9 profile 2, AV1 at 10 bits, HEVC Main 10. */
     internal fun isHighBitDepth(stream: VideoStream): Boolean {

@@ -8,6 +8,7 @@ import io.github.aedev.flow.data.music.PlaylistRepository
 import io.github.aedev.flow.data.music.model.MusicArtist
 import io.github.aedev.flow.data.music.model.MusicItemType
 import io.github.aedev.flow.data.music.model.MusicTrack
+import io.github.aedev.flow.data.music.model.dedupeCanonicalSongs
 import io.github.aedev.flow.data.profile.ProfileFiles
 import io.github.aedev.flow.innertube.YouTube
 import io.github.aedev.flow.innertube.models.AlbumItem
@@ -241,12 +242,12 @@ class MusicRecommendationAlgorithm
          */
         suspend fun getRecommendations(limit: Int = 30): List<MusicTrack> =
             withContext(Dispatchers.IO) {
-                // 1. Try to get from Home Page "Quick Picks" or similar
+                // 1. Try Home Page sections via cached Home loader first ("Quick Picks" etc.)
                 try {
-                    val homePage = youTube.home().getOrNull()
-                    if (homePage != null) {
+                    val sections = loadMusicHome().first
+                    if (sections.isNotEmpty()) {
                         val quickPicks =
-                            homePage.sections.find {
+                            sections.find {
                                 it.title.contains("Quick picks", true) ||
                                     it.title.contains("Start radio", true) ||
                                     it.title.contains("Mixed for you", true) ||
@@ -254,18 +255,18 @@ class MusicRecommendationAlgorithm
                                     it.title.contains("Listen again", true)
                             }
 
-                        if (quickPicks != null) {
-                            val tracks =
-                                quickPicks.items
-                                    .filterIsInstance<SongItem>()
-                                    .filterNot { it.isVideoSong }
-                                    .map { mapSongItem(it) }
-                            if (tracks.isNotEmpty()) {
-                                Log.d(TAG, "Using Home Page Quick Picks: ${tracks.size}")
-                                return@withContext tracks.take(limit)
-                            }
+                        val tracks =
+                            quickPicks?.tracks
+                                ?.filterNot { it.isVideoSong }
+                                ?.dedupeCanonicalSongs()
+                                .orEmpty()
+                        if (tracks.isNotEmpty()) {
+                            Log.d(TAG, "Using Home Page Quick Picks: ${tracks.size}")
+                            return@withContext tracks.take(limit)
                         }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "Error fetching Home for recommendations", e)
                 }
@@ -354,10 +355,40 @@ class MusicRecommendationAlgorithm
 
                 deferreds.awaitAll()
 
-                // Scoring & Ranking (Simple version: Shuffle for now, but could be enhanced)
-                val finalRecommendations = candidates.shuffled().take(limit)
-                Log.d(TAG, "Generated ${finalRecommendations.size} fallback recommendations")
-                return@coroutineScope finalRecommendations
+                // Scoring & Ranking: boost affinity with user's seed artists + track popularity,
+                // dedupe canonical variants, and space out repeated artists rather than blind shuffle.
+                val seedArtists =
+                    (history + favorites)
+                        .asSequence()
+                        .map { it.artist.trim().lowercase() }
+                        .filter { it.isNotBlank() }
+                        .toSet()
+                val deduped = candidates.dedupeCanonicalSongs()
+                val ranked =
+                    deduped
+                        .sortedByDescending { track ->
+                            val artistMatch = if (track.artist.trim().lowercase() in seedArtists) 2.0 else 0.0
+                            val viewScore =
+                                if (track.views > 0L) {
+                                    kotlin.math.log10(1.0 + track.views.toDouble()) / 9.0
+                                } else {
+                                    0.0
+                                }
+                            artistMatch + viewScore
+                        }
+                val spaced = ArrayList<MusicTrack>(ranked.size)
+                val pool = ArrayDeque(ranked)
+                var lastArtist: String? = null
+                while (pool.isNotEmpty() && spaced.size < limit) {
+                    val nextIdx =
+                        pool.indexOfFirst { it.artist.trim().lowercase() != lastArtist }
+                            .takeIf { it >= 0 } ?: 0
+                    val chosen = pool.removeAt(nextIdx)
+                    spaced += chosen
+                    lastArtist = chosen.artist.trim().lowercase()
+                }
+                Log.d(TAG, "Generated ${spaced.size} fallback recommendations")
+                return@coroutineScope spaced
             }
 
         fun parseHomeSections(homePage: HomePage): List<MusicSection> =

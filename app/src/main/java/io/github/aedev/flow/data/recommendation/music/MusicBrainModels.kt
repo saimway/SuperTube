@@ -6,7 +6,9 @@
 
 package io.github.aedev.flow.data.recommendation.music
 
-import java.util.Calendar
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.ZoneId
 import java.util.EnumMap
 
 /*
@@ -66,11 +68,14 @@ enum class MusicTimeBucket(
         }
 
         /** Buckets use LOCAL time, matching the desktop engine. */
-        fun fromTimestamp(timestampMs: Long): MusicTimeBucket {
-            val cal = Calendar.getInstance().apply { timeInMillis = timestampMs }
-            val day = cal.get(Calendar.DAY_OF_WEEK)
-            val isWeekend = day == Calendar.SATURDAY || day == Calendar.SUNDAY
-            return fromParts(cal.get(Calendar.HOUR_OF_DAY), isWeekend)
+        fun fromTimestamp(
+            timestampMs: Long,
+            zoneId: ZoneId = ZoneId.systemDefault(),
+        ): MusicTimeBucket {
+            val zdt = Instant.ofEpochMilli(timestampMs).atZone(zoneId)
+            val day = zdt.dayOfWeek
+            val isWeekend = day == DayOfWeek.SATURDAY || day == DayOfWeek.SUNDAY
+            return fromParts(zdt.hour, isWeekend)
         }
 
         fun fromWire(name: String): MusicTimeBucket? = entries.firstOrNull { it.wireName == name }

@@ -211,9 +211,6 @@ class HomeChipFeeds
 
         private fun videos(list: List<Video>): ChipFeed = if (list.isEmpty()) ChipFeed.Empty else ChipFeed.Videos(list)
 
-        private suspend fun userSubs(): Set<String> = subscriptions.getAllSubscriptions().first().mapTo(HashSet()) { it.channelId }
-
-        /** The feed's own hygiene, then the engine's ranking: no Shorts, nothing watched or hidden. */
         private suspend fun ranked(videos: List<Video>): List<Video> {
             val exclusions = context.exclusions()
             val pool =
@@ -223,19 +220,20 @@ class HomeChipFeeds
                     .filter { !it.isShort }
                     .filterWatched(context.watched())
                     .filterNot(exclusions::hidesFromRecommendations)
-            return if (pool.isEmpty()) pool else withSubscriptionAvatars(FlowNeuroEngine.rank(pool, userSubs()))
-        }
-
-        /** Subscription-store rows carry no avatar; the subscription list already knows each one. */
-        private suspend fun withSubscriptionAvatars(videos: List<Video>): List<Video> {
-            if (videos.none { it.channelThumbnailUrl.isBlank() }) return videos
+            if (pool.isEmpty()) return pool
+            val allSubs = subscriptions.getAllSubscriptions().first()
+            val subIds = allSubs.mapTo(HashSet(allSubs.size)) { it.channelId }
+            val ranked = FlowNeuroEngine.rank(pool, subIds)
+            if (ranked.none { it.channelThumbnailUrl.isBlank() }) return ranked
             val avatars =
-                subscriptions
-                    .getAllSubscriptions()
-                    .first()
-                    .filter { it.channelThumbnail.isNotEmpty() && !ThumbnailUrlResolver.isUnusableChannelAvatar(it.channelThumbnail) }
-                    .associate { it.channelId to it.channelThumbnail }
-            return videos.enrichAvatars(avatars)
+                buildMap(allSubs.size) {
+                    for (sub in allSubs) {
+                        if (sub.channelThumbnail.isNotEmpty() && !ThumbnailUrlResolver.isUnusableChannelAvatar(sub.channelThumbnail)) {
+                            put(sub.channelId, sub.channelThumbnail)
+                        }
+                    }
+                }
+            return ranked.enrichAvatars(avatars)
         }
 
         /**

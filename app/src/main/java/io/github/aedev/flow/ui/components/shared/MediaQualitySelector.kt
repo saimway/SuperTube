@@ -27,6 +27,8 @@ data class MediaQualitySelectorOption<T>(
     val supportingText: String? = null,
     val codecKey: String = "",
     val codecLabel: String = "",
+    val isHdr: Boolean = false,
+    val hdrLabel: String = "HDR",
 )
 
 @Composable
@@ -36,11 +38,17 @@ fun <T> MediaQualitySelectorContent(
     onOptionSelected: (T) -> Unit,
 ) {
     if (!groupedByResolution) {
-        val sorted = options.sortedByDescending { it.height }
+        val sorted = options.sortedWith(compareByDescending<MediaQualitySelectorOption<T>> { it.height }.thenByDescending { it.isHdr })
         FlowRowGroup {
             sorted.forEachIndexed { index, option ->
+                val displayTitle =
+                    if (option.isHdr && !option.label.contains(option.hdrLabel, ignoreCase = true)) {
+                        "${option.label} ${option.hdrLabel}"
+                    } else {
+                        option.label
+                    }
                 FlowSelectionRow(
-                    title = option.label,
+                    title = displayTitle,
                     supportingText = option.supportingText,
                     selected = option.selected,
                     shape = flowRowGroupShape(index, sorted.size),
@@ -55,9 +63,13 @@ fun <T> MediaQualitySelectorContent(
     val resolutions =
         options
             .filter { it.height != 0 }
-            .groupBy { it.height }
+            .groupBy { it.height to it.isHdr }
             .entries
-            .sortedByDescending { it.key }
+            .sortedWith(
+                compareByDescending<Map.Entry<Pair<Int, Boolean>, List<MediaQualitySelectorOption<T>>>> {
+                    it.key.first
+                }.thenByDescending { it.key.second },
+            )
             .map { it.value }
     val rowCount = resolutions.size + if (auto == null) 0 else 1
     FlowRowGroup {
@@ -74,16 +86,25 @@ fun <T> MediaQualitySelectorContent(
             val codecOptions = group.filter { it.codecKey.isNotBlank() || it.codecLabel.isNotBlank() }
             if (codecOptions.isEmpty()) {
                 val option = group.first()
+                val displayTitle =
+                    if (option.isHdr && !option.label.contains(option.hdrLabel, ignoreCase = true)) {
+                        "${option.label} ${option.hdrLabel}"
+                    } else {
+                        option.label
+                    }
                 FlowSelectionRow(
-                    title = option.label,
+                    title = displayTitle,
                     supportingText = option.supportingText,
                     selected = option.selected,
                     shape = flowRowGroupShape(rowIndex, rowCount),
                     onClick = { onOptionSelected(option.item) },
                 )
             } else {
+                val first = group.first()
                 MediaQualitySelectorCodecRow(
-                    qualityLabel = group.first().resolutionLabel(),
+                    qualityLabel = first.baseResolutionLabel(),
+                    isHdr = first.isHdr,
+                    hdrLabel = first.hdrLabel,
                     codecOptions = codecOptions,
                     shape = flowRowGroupShape(rowIndex, rowCount),
                     onOptionSelected = onOptionSelected,
@@ -97,6 +118,8 @@ fun <T> MediaQualitySelectorContent(
 @Composable
 private fun <T> MediaQualitySelectorCodecRow(
     qualityLabel: String,
+    isHdr: Boolean,
+    hdrLabel: String,
     codecOptions: List<MediaQualitySelectorOption<T>>,
     shape: Shape,
     onOptionSelected: (T) -> Unit,
@@ -111,14 +134,32 @@ private fun <T> MediaQualitySelectorCodecRow(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = qualityLabel,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = if (rowSelected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (rowSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            modifier = Modifier.width(84.dp),
-        )
+        androidx.compose.foundation.layout.Column(
+            modifier = Modifier.width(88.dp),
+        ) {
+            Text(
+                text = qualityLabel,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (rowSelected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (rowSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+            if (isHdr) {
+                Text(
+                    text = hdrLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier =
+                        Modifier
+                            .padding(top = 2.dp)
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .background(MaterialTheme.colorScheme.tertiaryContainer)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    maxLines = 1,
+                )
+            }
+        }
         Spacer(Modifier.width(12.dp))
         FlowRow(
             modifier = Modifier.weight(1f),
@@ -136,9 +177,14 @@ private fun <T> MediaQualitySelectorCodecRow(
     }
 }
 
-private fun MediaQualitySelectorOption<*>.resolutionLabel(): String =
+private fun MediaQualitySelectorOption<*>.baseResolutionLabel(): String =
     if (codecLabel.isNotBlank() && label.endsWith(" $codecLabel")) {
         label.removeSuffix(" $codecLabel")
     } else {
         label
+    }
+
+private fun MediaQualitySelectorOption<*>.resolutionLabel(): String =
+    baseResolutionLabel().let { base ->
+        if (isHdr && !base.contains(hdrLabel, ignoreCase = true)) "$base $hdrLabel" else base
     }

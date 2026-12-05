@@ -12,7 +12,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 @UnstableApi
 class PlaybackTracker(
@@ -58,7 +57,7 @@ class PlaybackTracker(
                         }
 
                         else -> {
-                            withTimeoutOrNull(5000) { stateFlow.first { it.isPlaying || it.isBuffering } }
+                            stateFlow.first { it.isPlaying || it.isBuffering }
                         }
                     }
                 }

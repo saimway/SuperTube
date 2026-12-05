@@ -314,6 +314,7 @@ fun SquigglySlider(
                 ),
         contentAlignment = Alignment.Center,
     ) {
+        val path = remember { Path() }
         Canvas(
             modifier =
                 Modifier
@@ -346,7 +347,7 @@ fun SquigglySlider(
                     sign * heightFraction * lineAmplitude
                 }
 
-            val path = Path()
+            path.rewind()
             val waveStart = -phaseOffset - waveLength / 2f
             val waveEnd = if (transitionEnabled) totalWidth else waveProgressPx
 

@@ -188,6 +188,7 @@ class EnhancedPlayerManager private constructor() {
      * quality change because each one rebuilds the selector parameters (#727).
      */
     private var preferredVideoCodecKey: String = "auto"
+    @Volatile private var hdrMode: io.github.aedev.flow.data.local.HdrMode = io.github.aedev.flow.data.local.HdrMode.AUTO
     private var lastLiveEdgeRecoveryMs = 0L
     private var preLivePlaybackSpeed: Float? = null
     private var pendingLiveDisplaySeekPositionMs: Long? = null
@@ -270,7 +271,13 @@ class EnhancedPlayerManager private constructor() {
                         resolved.enrichedVideo
                             .toVideoSessionMetadata()
                             .toMedia3Metadata(),
-                    adaptiveLadder = AdaptiveLadder.forPreload(resolved.videoStream, videoStreams, resolved.preferredCodec),
+                    adaptiveLadder =
+                        AdaptiveLadder.forPreload(
+                            resolved.videoStream,
+                            videoStreams,
+                            resolved.preferredCodec,
+                            allowHdr = isHdrPlaybackAllowed(),
+                        ),
                 )
             },
             log = { autoNextLog(it) },
@@ -652,7 +659,9 @@ class EnhancedPlayerManager private constructor() {
                     currentVideoStream = stream
                     loadMediaInternal(stream, currentAudioStream, position)
                 },
-            )
+            ).apply {
+                allowHdr = isHdrPlaybackAllowed()
+            }
 
         // Initialize error handler
         errorHandler =
@@ -855,6 +864,15 @@ class EnhancedPlayerManager private constructor() {
                     preload.clear()
                 } else if (previousSeconds > 0 && player?.playbackState == Player.STATE_READY) {
                     preload.request("autoplay-countdown-disabled")
+                }
+            }
+        }
+
+        built.launch {
+            prefs.hdrMode.collect { mode ->
+                if (hdrMode != mode) {
+                    hdrMode = mode
+                    applyHdrPolicyUpdate()
                 }
             }
         }
@@ -1167,7 +1185,26 @@ class EnhancedPlayerManager private constructor() {
         preferredVideoCodecKey = preferredVideoCodec
         currentLocalFilePath = localFilePath
         if (localFilePath != null) configureTrackSelectorForLocalFile()
-        currentSabrInfo = sabrInfo
+        currentSabrInfo =
+            if (sabrInfo != null && sabrInfo.isVideoHdr && !isHdrPlaybackAllowed()) {
+                itVideoFormats
+                    .filter { !it.isAudio && !io.github.aedev.flow.player.hdr.VideoHdrRegistry.isHdrFormat(it) }
+                    .maxWithOrNull(
+                        compareBy<PlayerResponse.StreamingData.Format> { it.height ?: 0 }
+                            .thenByDescending { it.averageBitrate ?: it.bitrate },
+                    )?.let { sdrFormat ->
+                        sabrInfo.copy(
+                            videoItag = sdrFormat.itag,
+                            videoLmt = sdrFormat.lastModified ?: 0L,
+                            videoMimeType = sdrFormat.mimeType,
+                            targetHeight = sdrFormat.height ?: sabrInfo.targetHeight,
+                            videoHeight = sdrFormat.height ?: sabrInfo.videoHeight,
+                            isVideoHdr = false,
+                        )
+                    } ?: sabrInfo
+            } else {
+                sabrInfo
+            }
         sabrPreferred = preferSabr
         innerTubeVideoFormats = itVideoFormats
         innerTubeAudioFormats = itAudioFormats
@@ -1216,6 +1253,7 @@ class EnhancedPlayerManager private constructor() {
         // Update quality manager with available streams
         qualityManager?.setAvailableStreams(availableVideoStreams)
         qualityManager?.preferredCodecKey = preferredVideoCodec
+        qualityManager?.allowHdr = isHdrPlaybackAllowed()
         qualityManager?.isDashSource = !currentDashManifestUrl.isNullOrEmpty()
 
         // Quality selection: respect user preference
@@ -1256,6 +1294,12 @@ class EnhancedPlayerManager private constructor() {
                             ?: 0
                     },
                 currentQualityKey = if (isAutoMode) null else currentVideoStream?.getContent()?.takeIf { it.isNotBlank() },
+                currentIsHdr =
+                    if (sabrPreferred) {
+                        currentSabrInfo?.isVideoHdr == true
+                    } else {
+                        currentVideoStream?.let(io.github.aedev.flow.player.hdr.VideoHdrRegistry::isHdrStream) == true
+                    },
                 currentAudioTrack = StreamProcessor.indexOfAudioTrack(availableAudioStreams, currentAudioStream),
                 isLive = currentIsLiveStream,
                 isAtLiveEdge = false,
@@ -1324,6 +1368,7 @@ class EnhancedPlayerManager private constructor() {
                 recoveryAttempted = false,
                 currentQuality = 0,
                 currentQualityKey = null,
+                currentIsHdr = false,
                 sourceVideoAspectRatio = null,
                 playWhenReady = player?.playWhenReady ?: true,
                 isAtLiveEdge = false,
@@ -2326,7 +2371,13 @@ class EnhancedPlayerManager private constructor() {
         castAudioStreams = data.audioStreams
         subtitleTracks.load(data.enrichedVideo.id, StreamProcessor.processCaptions(data.subtitles), acceptsEmbedded = false)
         resetSubtitleDelayFor(data.enrichedVideo.id)
-        val ladder = AdaptiveLadder.forPreload(data.videoStream, availableVideoStreams, data.preferredCodec)
+        val ladder =
+            AdaptiveLadder.forPreload(
+                data.videoStream,
+                availableVideoStreams,
+                data.preferredCodec,
+                allowHdr = isHdrPlaybackAllowed(),
+            )
         currentVideoStream = data.videoStream ?: ladder.lastOrNull() ?: availableVideoStreams.firstOrNull()
         currentAudioStream = data.audioStream
         applySubtitleTrackSelection()
@@ -2386,6 +2437,12 @@ class EnhancedPlayerManager private constructor() {
                             ?: 0
                     },
                 currentQualityKey = if (isAutoMode) null else currentVideoStream?.getContent()?.takeIf { it.isNotBlank() },
+                currentIsHdr =
+                    if (sabrPreferred) {
+                        currentSabrInfo?.isVideoHdr == true
+                    } else {
+                        currentVideoStream?.let(io.github.aedev.flow.player.hdr.VideoHdrRegistry::isHdrStream) == true
+                    },
                 currentAudioTrack = StreamProcessor.indexOfAudioTrack(availableAudioStreams, currentAudioStream),
                 isLive = false,
                 isAtLiveEdge = false,
@@ -2699,35 +2756,48 @@ class EnhancedPlayerManager private constructor() {
     }
 
     private fun buildAvailableQualityOptions(): List<QualityOption> {
+        val allowHdr = isHdrPlaybackAllowed()
+        qualityManager?.allowHdr = allowHdr
         val directOptions = qualityManager?.buildQualityOptions().orEmpty()
         val autoOptions = directOptions.filter { it.height == 0 }
         val playableOptions = directOptions.filter { it.height != 0 }
         val existingKeys =
             playableOptions
-                .map { VideoCodecUtils.streamSizeKey(it.height, it.codecKey) }
+                .map { Triple(it.height, it.codecKey, it.isHdr) }
                 .toHashSet()
 
         val sabrOptions =
             if (currentSabrInfo != null) {
-                innerTubeVideoFormats
-                    .filter { !it.isAudio && it.itag > 0 }
+                val rawFormats = innerTubeVideoFormats.filter { !it.isAudio && it.itag > 0 }
+                val allowedFormats =
+                    if (allowHdr) {
+                        rawFormats
+                    } else {
+                        rawFormats
+                            .filterNot(io.github.aedev.flow.player.hdr.VideoHdrRegistry::isHdrFormat)
+                            .ifEmpty { rawFormats }
+                    }
+                allowedFormats
                     .groupBy {
-                        VideoCodecUtils.streamSizeKey(
+                        Triple(
                             qualityHeightFromFormat(it),
                             VideoCodecUtils.codecKeyFromMimeType(it.mimeType),
+                            io.github.aedev.flow.player.hdr.VideoHdrRegistry.isHdrFormat(it),
                         )
                     }.values
                     .mapNotNull { formats ->
                         val best = formats.maxByOrNull { it.averageBitrate ?: it.bitrate } ?: return@mapNotNull null
                         val height = qualityHeightFromFormat(best)
                         val codecKey = VideoCodecUtils.codecKeyFromMimeType(best.mimeType)
-                        if (VideoCodecUtils.streamSizeKey(height, codecKey) in existingKeys) return@mapNotNull null
+                        val isHdr = io.github.aedev.flow.player.hdr.VideoHdrRegistry.isHdrFormat(best)
+                        if (Triple(height, codecKey, isHdr) in existingKeys) return@mapNotNull null
                         QualityOption(
                             height = height,
                             label = "${qualityLabelFromFormat(best)} ${VideoCodecUtils.codecLabelFromKey(codecKey)}",
                             bitrate = (best.averageBitrate ?: best.bitrate).toLong(),
                             codecKey = codecKey,
                             streamKey = "$SABR_QUALITY_KEY_PREFIX${best.itag}",
+                            isHdr = isHdr,
                         )
                     }
             } else {
@@ -2738,6 +2808,7 @@ class EnhancedPlayerManager private constructor() {
         val sortedOptions =
             (playableOptions + sabrOptions).sortedWith(
                 compareByDescending<QualityOption> { it.height }
+                    .thenByDescending { it.isHdr }
                     .thenBy { VideoCodecUtils.playbackCodecRank(it.codecKey) }
                     .thenByDescending { it.bitrate },
             )
@@ -2762,6 +2833,9 @@ class EnhancedPlayerManager private constructor() {
                 videoLmt = format.lastModified ?: 0L,
                 videoMimeType = format.mimeType,
                 durationMs = format.approxDurationMs?.toLongOrNull() ?: baseSabr.durationMs,
+                targetHeight = option.height,
+                videoHeight = format.height ?: option.height,
+                isVideoHdr = io.github.aedev.flow.player.hdr.VideoHdrRegistry.isHdrFormat(format),
             )
 
         _playerState.value =
@@ -2769,6 +2843,7 @@ class EnhancedPlayerManager private constructor() {
                 currentQuality = option.height,
                 effectiveQuality = option.height,
                 currentQualityKey = streamKey,
+                currentIsHdr = option.isHdr,
                 isBuffering = true,
             )
 
@@ -3233,6 +3308,7 @@ class EnhancedPlayerManager private constructor() {
                 sdkInt = Build.VERSION.SDK_INT,
                 isDisplayInteractive = displayInteractive,
                 isSurfaceValid = surfaceValid,
+                hdrEnabled = isHdrPlaybackAllowed(),
             )
         if (!audioOnlyMode.restore(canRestore)) {
             autoNextLog(
@@ -3253,6 +3329,29 @@ class EnhancedPlayerManager private constructor() {
     }
 
     fun isInAudioOnlyMode(): Boolean = audioOnlyMode.isActive
+
+    fun isHdrPlaybackAllowed(): Boolean =
+        io.github.aedev.flow.player.hdr.HdrCapability.isHdrEnabled(appContext, hdrMode)
+
+    private fun applyHdrPolicyUpdate() {
+        val allowHdr = isHdrPlaybackAllowed()
+        qualityManager?.allowHdr = allowHdr
+        if (currentVideoId == null || currentLocalFilePath != null || currentIsLiveStream) return
+        val updatedQualities = buildAvailableQualityOptions()
+        val currentStream = currentVideoStream
+        val isPlayingHdr =
+            if (sabrPreferred) {
+                currentSabrInfo?.isVideoHdr == true
+            } else {
+                currentStream != null &&
+                    io.github.aedev.flow.player.hdr.VideoHdrRegistry.isHdrStream(currentStream)
+            }
+        _playerState.value =
+            _playerState.value.copy(
+                availableQualities = updatedQualities,
+                currentIsHdr = isPlayingHdr,
+            )
+    }
 
     fun isVideoSurfaceRestorePending(): Boolean = audioOnlyMode.restorePending
 

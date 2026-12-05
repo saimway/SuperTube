@@ -32,7 +32,7 @@ fun PlayerProgressSlider(
     val isDragged by interactionSource.collectIsDraggedAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
     var isSeeking by remember { mutableStateOf(false) }
-    var seekPreviewPosition by remember { mutableFloatStateOf(currentPosition.toFloat()) }
+    var seekPreviewPosition by remember { mutableFloatStateOf(0f) }
     val seekPreviewScope = rememberCoroutineScope()
     var clearSeekPreviewJob by remember { mutableStateOf<Job?>(null) }
     val sliderEnd = duration.toFloat().coerceAtPositive(1f)
@@ -44,12 +44,6 @@ fun PlayerProgressSlider(
             currentPosition.toFloat().coerceIn(0f, sliderEnd)
         }
     val displayedPositionMs = displayedPosition.toLong()
-
-    LaunchedEffect(currentPosition, sliderEnd, isInteracting) {
-        if (!isInteracting) {
-            seekPreviewPosition = currentPosition.toFloat().coerceIn(0f, sliderEnd)
-        }
-    }
 
     val animatedTrackHeight by animateDpAsState(
         targetValue = if (isInteracting) 22.dp else 16.dp,

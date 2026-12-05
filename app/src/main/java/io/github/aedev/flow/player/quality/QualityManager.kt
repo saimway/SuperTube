@@ -7,6 +7,7 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import io.github.aedev.flow.player.config.PlayerConfig
 import io.github.aedev.flow.player.config.VideoSizeCap
 import io.github.aedev.flow.player.config.adaptiveTrackSelectorDefaults
+import io.github.aedev.flow.player.hdr.VideoHdrRegistry
 import io.github.aedev.flow.player.state.EnhancedPlayerState
 import io.github.aedev.flow.player.state.QualityOption
 import io.github.aedev.flow.player.stream.VideoCodecUtils
@@ -55,6 +56,7 @@ class QualityManager(
     private var currentVideoStream: VideoStream? = null
 
     var preferredCodecKey: String? = null
+    @Volatile var allowHdr: Boolean = true
 
     // Track failed streams
     private val failedStreamUrls = mutableSetOf<String>()
@@ -148,6 +150,11 @@ class QualityManager(
                 !failedStreamVariants.contains(failureVariantKey(it))
         }
 
+    private fun hdrAllowedStreams(streams: List<VideoStream>): List<VideoStream> {
+        if (allowHdr) return streams
+        return streams.filterNot(VideoHdrRegistry::isHdrStream).ifEmpty { streams }
+    }
+
     private fun qualityHeight(stream: VideoStream): Int = normalizeQualityHeight(VideoCodecUtils.qualityHeightFromStream(stream))
 
     /**
@@ -155,7 +162,13 @@ class QualityManager(
      */
     fun selectSmartInitialQuality(): VideoStream? {
         val estimatedBandwidth = bandwidthMeter?.bitrateEstimate ?: PlayerConfig.INITIAL_BANDWIDTH_ESTIMATE
-        val smartStream = AutoQualityPolicy.initialPick(getWorkingStreams(), estimatedBandwidth, preferredCodecKey)
+        val smartStream =
+            AutoQualityPolicy.initialPick(
+                streams = hdrAllowedStreams(getWorkingStreams()),
+                estimateBps = estimatedBandwidth,
+                preferredCodec = preferredCodecKey,
+                allowHdr = allowHdr,
+            )
         Log.d(
             TAG,
             "Smart quality selection: bandwidth=${estimatedBandwidth / 1_000_000}Mbps, selected=${smartStream?.let(::qualityHeight)}p",
@@ -165,7 +178,7 @@ class QualityManager(
 
     /** The qualities Auto hands to Media3 around [anchor], or none while a quality is pinned. */
     fun adaptiveLadder(anchor: VideoStream?): List<VideoStream> =
-        if (isAdaptiveQualityEnabled) AdaptiveLadder.rungs(anchor, getWorkingStreams()) else emptyList()
+        if (isAdaptiveQualityEnabled) AdaptiveLadder.rungs(anchor, hdrAllowedStreams(getWorkingStreams())) else emptyList()
 
     /**
      * Build quality options list for UI.
@@ -174,8 +187,8 @@ class QualityManager(
         return listOf(
             QualityOption(height = 0, label = "Auto", bitrate = 0L),
         ) +
-            availableVideoStreams
-                .groupBy { "${qualityHeight(it)}_${VideoCodecUtils.codecKeyFromStream(it)}" }
+            hdrAllowedStreams(availableVideoStreams)
+                .groupBy { "${qualityHeight(it)}_${VideoCodecUtils.codecKeyFromStream(it)}_${VideoHdrRegistry.isHdrStream(it)}" }
                 .values
                 .mapNotNull { streams ->
                     val bestStream = streams.maxByOrNull { it.bitrate } ?: return@mapNotNull null
@@ -188,9 +201,11 @@ class QualityManager(
                         bitrate = bestStream.bitrate.toLong(),
                         codecKey = codecKey,
                         streamKey = streamKey(bestStream),
+                        isHdr = VideoHdrRegistry.isHdrStream(bestStream),
                     )
                 }.sortedWith(
                     compareByDescending<QualityOption> { it.height }
+                        .thenByDescending { it.isHdr }
                         .thenBy { VideoCodecUtils.playbackCodecRank(it.codecKey) }
                         .thenByDescending { it.bitrate },
                 )
@@ -223,10 +238,11 @@ class QualityManager(
 
         // Find the stream matching this height
         val targetStream =
-            getWorkingStreams()
+            hdrAllowedStreams(getWorkingStreams())
                 .filter { qualityHeight(it) == height }
                 .minWithOrNull(
-                    compareBy<VideoStream> { VideoCodecUtils.codecRankWithPreference(it, preferredCodecKey) }
+                    compareBy<VideoStream> { if (allowHdr && !VideoHdrRegistry.isHdrStream(it)) 1 else 0 }
+                        .thenBy { VideoCodecUtils.codecRankWithPreference(it, preferredCodecKey) }
                         .thenByDescending { it.bitrate },
                 )
         if (targetStream == null) {
@@ -243,6 +259,7 @@ class QualityManager(
                 currentQuality = targetHeight,
                 effectiveQuality = targetHeight,
                 currentQualityKey = streamKey(targetStream),
+                currentIsHdr = VideoHdrRegistry.isHdrStream(targetStream),
             )
         return true
     }
@@ -283,6 +300,7 @@ class QualityManager(
                 currentQuality = targetHeight,
                 effectiveQuality = targetHeight,
                 currentQualityKey = streamKey,
+                currentIsHdr = VideoHdrRegistry.isHdrStream(targetStream),
             )
         return true
     }
@@ -304,7 +322,13 @@ class QualityManager(
         }
 
         val estimatedBandwidth = bandwidthMeter?.bitrateEstimate ?: PlayerConfig.INITIAL_BANDWIDTH_ESTIMATE
-        val targetStream = AutoQualityPolicy.initialPick(getWorkingStreams(), estimatedBandwidth, preferredCodecKey)
+        val targetStream =
+            AutoQualityPolicy.initialPick(
+                streams = hdrAllowedStreams(getWorkingStreams()),
+                estimateBps = estimatedBandwidth,
+                preferredCodec = preferredCodecKey,
+                allowHdr = allowHdr,
+            )
         Log.d(TAG, "Auto quality: estimated bandwidth ${estimatedBandwidth / 1_000_000}Mbps -> ${targetStream?.let(::qualityHeight)}p")
 
         val heightChanges = targetStream != null && qualityHeight(targetStream) != currentVideoStream?.let(::qualityHeight)
@@ -318,10 +342,16 @@ class QualityManager(
                     currentQuality = 0,
                     effectiveQuality = selectedHeight,
                     currentQualityKey = null,
+                    currentIsHdr = VideoHdrRegistry.isHdrStream(targetStream),
                 )
             lastAdaptiveQualityHeight = selectedHeight
         } else {
-            stateFlow.value = stateFlow.value.copy(currentQuality = 0, currentQualityKey = null)
+            stateFlow.value =
+                stateFlow.value.copy(
+                    currentQuality = 0,
+                    currentQualityKey = null,
+                    currentIsHdr = currentVideoStream?.let(VideoHdrRegistry::isHdrStream) == true,
+                )
             lastAdaptiveQualityHeight = currentVideoStream?.let(::qualityHeight) ?: 0
         }
     }
@@ -407,6 +437,7 @@ class QualityManager(
                 currentQuality = 0,
                 effectiveQuality = targetHeight,
                 currentQualityKey = null,
+                currentIsHdr = VideoHdrRegistry.isHdrStream(targetStream),
             )
     }
 
@@ -535,6 +566,7 @@ class QualityManager(
                 stateFlow.value.copy(
                     currentQuality = lowerHeight,
                     currentQualityKey = streamKey(lowerQualityStream),
+                    currentIsHdr = VideoHdrRegistry.isHdrStream(lowerQualityStream),
                     isBuffering = true,
                 )
 
@@ -586,6 +618,7 @@ class QualityManager(
                 currentQuality = if (isAdaptiveQualityEnabled) 0 else targetHeight,
                 effectiveQuality = targetHeight,
                 currentQualityKey = if (isAdaptiveQualityEnabled) null else streamKey(candidate),
+                currentIsHdr = VideoHdrRegistry.isHdrStream(candidate),
                 isBuffering = true,
                 error = null,
             )

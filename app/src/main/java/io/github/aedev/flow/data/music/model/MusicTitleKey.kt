@@ -177,29 +177,108 @@ fun MusicTrack.isSameSongOrVariant(candidate: MusicTrack): Boolean {
     return musicIsVariantVersion(title) || musicIsVariantVersion(candidate.title)
 }
 
+private class PreparedCanonicalTrack(
+    val track: MusicTrack,
+    val artistKeys: Set<String>,
+    val foldedTitle: String,
+    val selfKey: String,
+    val afterDashKey: String,
+    val isFanEdit: Boolean,
+    val isVariant: Boolean,
+    val allArtists: List<String>,
+) {
+    fun mentionsAnyArtist(otherArtistKeys: Set<String>): Boolean =
+        otherArtistKeys.any { key ->
+            key.length >= 3 &&
+                (foldedTitle.startsWith("$key ") || foldedTitle.startsWith("$key-") || "$key - " in foldedTitle)
+        }
+}
+
+private fun MusicTrack.prepareCanonical(): PreparedCanonicalTrack {
+    val allArtists = allArtistNames()
+    val artistKeys = allArtists.map(::musicArtistKey).filterTo(LinkedHashSet()) { it.isNotEmpty() }
+    val foldedTitle = title.foldForSearch()
+    val artistList = allArtists
+    val selfKey = musicCanonicalTitleKey(title, artistList)
+    val afterDashKey =
+        foldedTitle.substringAfter(" - ", "").let {
+            if (it.isNotEmpty()) musicCanonicalTitleKey(it, artistList) else ""
+        }
+    return PreparedCanonicalTrack(
+        track = this,
+        artistKeys = artistKeys,
+        foldedTitle = foldedTitle,
+        selfKey = selfKey,
+        afterDashKey = afterDashKey,
+        isFanEdit = musicIsFanEditVariant(title),
+        isVariant = musicIsVariantVersion(title),
+        allArtists = artistList,
+    )
+}
+
+private fun isSameSongOrVariantPrepared(
+    a: PreparedCanonicalTrack,
+    b: PreparedCanonicalTrack,
+): Boolean {
+    if (a.track.videoId == b.track.videoId) return true
+    if (a.selfKey.isEmpty() || b.selfKey.isEmpty()) return false
+
+    val artistsOverlap =
+        a.artistKeys.isNotEmpty() &&
+            b.artistKeys.isNotEmpty() &&
+            a.artistKeys.any { ka -> b.artistKeys.any { kb -> ka == kb || ka in kb || kb in ka } }
+    val aMentionsB = b.artistKeys.isNotEmpty() && a.mentionsAnyArtist(b.artistKeys)
+    val bMentionsA = a.artistKeys.isNotEmpty() && b.mentionsAnyArtist(a.artistKeys)
+
+    val directMatch =
+        a.selfKey == b.selfKey ||
+            (b.afterDashKey.isNotEmpty() && b.afterDashKey == a.selfKey) ||
+            (a.afterDashKey.isNotEmpty() && a.afterDashKey == b.selfKey)
+
+    val sameBaseSong =
+        if (directMatch) {
+            true
+        } else if (artistsOverlap || aMentionsB || bMentionsA || a.isFanEdit || b.isFanEdit || a.isVariant || b.isVariant) {
+            val combinedArtists = (a.allArtists + b.allArtists).distinct()
+            val keyA = musicCanonicalTitleKey(a.track.title, combinedArtists)
+            val keyB = musicCanonicalTitleKey(b.track.title, combinedArtists)
+            if (keyA.isEmpty() || keyB.isEmpty()) return false
+            val dashA =
+                b.foldedTitle.substringAfter(" - ", "").let {
+                    if (it.isNotEmpty()) musicCanonicalTitleKey(it, combinedArtists) else ""
+                }
+            val dashB =
+                a.foldedTitle.substringAfter(" - ", "").let {
+                    if (it.isNotEmpty()) musicCanonicalTitleKey(it, combinedArtists) else ""
+                }
+            keyA == keyB || (dashA.isNotEmpty() && dashA == keyA) || (dashB.isNotEmpty() && dashB == keyA)
+        } else {
+            false
+        }
+    if (!sameBaseSong) return false
+    return artistsOverlap || bMentionsA || aMentionsB || a.isFanEdit || b.isFanEdit || a.isVariant || b.isVariant
+}
+
 /**
  * Deduplicates a list of tracks by canonical song identity (including slowed/reverb/sped-up/remix
  * variants), preferring original non-fan-edit tracks over fan-edited uploads when both exist.
  */
 fun List<MusicTrack>.dedupeCanonicalSongs(preferCleanOriginal: Boolean = true): List<MusicTrack> {
     if (size <= 1) return this
-    val kept = ArrayList<MusicTrack>(size)
-    for (track in this) {
-        val existingIdx = kept.indexOfFirst { it.isSameSongOrVariant(track) }
+    val prepared = map { it.prepareCanonical() }
+    val kept = ArrayList<PreparedCanonicalTrack>(size)
+    for (cand in prepared) {
+        val existingIdx = kept.indexOfFirst { isSameSongOrVariantPrepared(it, cand) }
         if (existingIdx < 0) {
-            kept += track
+            kept += cand
         } else if (preferCleanOriginal) {
             val existing = kept[existingIdx]
-            val existingFanEdit = musicIsFanEditVariant(existing.title)
-            val incomingFanEdit = musicIsFanEditVariant(track.title)
-            if (existingFanEdit && !incomingFanEdit) {
-                kept[existingIdx] = track
-            } else if (!existingFanEdit && !incomingFanEdit &&
-                musicIsVariantVersion(existing.title) && !musicIsVariantVersion(track.title)
-            ) {
-                kept[existingIdx] = track
+            if (existing.isFanEdit && !cand.isFanEdit) {
+                kept[existingIdx] = cand
+            } else if (!existing.isFanEdit && !cand.isFanEdit && existing.isVariant && !cand.isVariant) {
+                kept[existingIdx] = cand
             }
         }
     }
-    return kept
+    return kept.map { it.track }
 }

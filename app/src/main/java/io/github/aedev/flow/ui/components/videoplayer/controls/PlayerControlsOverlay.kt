@@ -159,8 +159,17 @@ internal fun PlayerControlsOverlay(
         )
     val pillsRowMinHeight = if (isFullscreen) OverlayControlRowMinHeight else 30.dp
     val chapterMaxWidth = if (isLandscapeFullscreen) 200.dp else 96.dp
+    val hdrLabel = stringResource(R.string.download_quality_hdr)
     val qualityBadge = remember(state.qualityLabel) { state.qualityLabel?.let(::compactPlayerQualityBadge) }
-    val compactQualityLabel = qualityBadge?.let { playerQualityBadgeLabel(it) }
+    val compactQualityLabel =
+        qualityBadge?.let { badge ->
+            val baseLabel = playerQualityBadgeLabel(badge)
+            if (state.isHdr && !baseLabel.contains(hdrLabel, ignoreCase = true)) {
+                "$baseLabel $hdrLabel"
+            } else {
+                baseLabel
+            }
+        }
     val speedIndicatorLabel = remember(state.playbackSpeed) { formatMultiplierLabel(state.playbackSpeed) }
 
     val showControlsWhileLoading = overlayPreferences.showControlsWhileLoading

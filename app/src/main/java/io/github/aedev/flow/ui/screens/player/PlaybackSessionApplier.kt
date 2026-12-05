@@ -348,7 +348,13 @@ internal class PlaybackSessionApplier(
         val videoId = load.videoId
         val result = step.result
         val relatedVideos = step.relatedVideos
-        val streams = streamPreparer.assembleVod(videoId, uiState.value.cachedVideo, step)
+        val streams =
+            streamPreparer.assembleVod(
+                videoId = videoId,
+                cached = uiState.value.cachedVideo,
+                step = step,
+                allowHdr = playerManager.isHdrPlaybackAllowed(),
+            )
         val identity = streams.identity
         GlobalPlayerState.setCurrentVideo(identity.enrichedVideo)
         recordWatchClick(identity.enrichedVideo)

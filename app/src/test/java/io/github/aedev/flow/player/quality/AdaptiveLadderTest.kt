@@ -57,4 +57,16 @@ class AdaptiveLadderTest {
         val rungs = AdaptiveLadder.forPreload(null, streams, "vp9")
         assertThat(rungs.map(VideoCodecUtils::codecKeyFromStream).distinct()).containsExactly("vp9")
     }
+
+    @Test
+    fun `an HDR anchor forms its own uniform HDR ladder excluding SDR rungs`() {
+        val hdr720 = vp9(720, 3_500_000, hdr = true)
+        val hdr1080 = vp9(1080, 7_000_000, hdr = true)
+        val streams = listOf(hdr720, hdr1080, vp9(720, 2_000_000, hdr = false), vp9(1080, 4_000_000, hdr = false))
+
+        val rungs = AdaptiveLadder.rungs(hdr720, streams)
+
+        assertThat(heights(rungs)).containsExactly(720, 1080).inOrder()
+        assertThat(rungs.all(AdaptiveLadder::isHighBitDepth)).isTrue()
+    }
 }

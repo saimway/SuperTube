@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import io.github.aedev.flow.data.local.entity.HomeFeedCacheEntity
 
 @Dao
@@ -16,6 +17,13 @@ interface HomeFeedCacheDao {
     @Query("SELECT * FROM home_feed_cache WHERE bucket = :bucket AND expiresAt > :now ORDER BY orderIndex ASC")
     suspend fun getFreshBucket(
         bucket: String,
+        now: Long,
+    ): List<HomeFeedCacheEntity>
+
+    @Query("SELECT * FROM home_feed_cache WHERE bucket = :bucket AND videoId IN (:videoIds) AND expiresAt > :now")
+    suspend fun getFreshBucketForIds(
+        bucket: String,
+        videoIds: List<String>,
         now: Long,
     ): List<HomeFeedCacheEntity>
 
@@ -130,4 +138,45 @@ interface HomeFeedCacheDao {
     """,
     )
     suspend fun trimRelatedSeeds(maxSeeds: Int)
+
+    @Transaction
+    suspend fun replaceBucket(
+        bucket: String,
+        items: List<HomeFeedCacheEntity>,
+    ) {
+        clearBucket(bucket)
+        if (items.isNotEmpty()) insertAll(items)
+    }
+
+    @Transaction
+    suspend fun replaceRelated(
+        seedId: String,
+        items: List<HomeFeedCacheEntity>,
+        maxPerSeed: Int,
+        maxSeeds: Int,
+    ) {
+        clearRelated(seedId)
+        insertAll(items)
+        trimRelatedSeed(seedId, maxPerSeed)
+        trimRelatedSeeds(maxSeeds)
+    }
+
+    @Transaction
+    suspend fun saveReserveBatch(
+        items: List<HomeFeedCacheEntity>,
+        maxRows: Int,
+    ) {
+        insertAll(items)
+        trimReserve(maxRows)
+    }
+
+    @Transaction
+    suspend fun saveBucketTrimmed(
+        bucket: String,
+        items: List<HomeFeedCacheEntity>,
+        maxRows: Int,
+    ) {
+        insertAll(items)
+        trimBucket(bucket, maxRows)
+    }
 }

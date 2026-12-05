@@ -64,6 +64,7 @@ internal class PlaybackStreamPreparer(
         videoId: String,
         cached: Video?,
         step: ResolvedPlayback.VodFromInnerTube,
+        allowHdr: Boolean = true,
     ): VodStreams {
         val result = step.result
         val details = result.playerResponse.videoDetails
@@ -80,6 +81,7 @@ internal class PlaybackStreamPreparer(
                 preferredQuality = step.preferredQuality,
                 preferredAudioLanguage = step.preferredAudioLanguage,
                 preferredCodecKey = step.preferredCodecKey,
+                allowHdr = allowHdr,
             )
         return VodStreams(
             identity = identity(videoId, cached, result, fallbackTitle = "", durationSeconds = durationSeconds),

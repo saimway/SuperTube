@@ -1110,7 +1110,7 @@ internal class NeuroTokenizer(
                 if (!video.description.isNullOrBlank()) {
                     tokenize(
                         video.description
-                            .lines()
+                            .lineSequence()
                             .take(DESCRIPTION_TAKE_LINES)
                             .joinToString(" "),
                     )
@@ -1276,14 +1276,14 @@ internal class NeuroTokenizer(
 
         val contentLines =
             description
-                .lines()
+                .lineSequence()
                 .filter { line ->
-                    val lower = line.lowercase().trim()
-                    line.trim().length > DESCRIPTION_LINE_MIN_LENGTH &&
-                        !sponsorLinePatterns.any { pattern -> lower.contains(pattern) } &&
+                    val trimmed = line.trim()
+                    if (trimmed.length <= DESCRIPTION_LINE_MIN_LENGTH || trimmed.startsWith("#")) return@filter false
+                    val lower = trimmed.lowercase()
+                    !sponsorLinePatterns.any { pattern -> lower.contains(pattern) } &&
                         !lower.contains("http") &&
-                        !lower.trimStart().startsWith("#") &&
-                        !(line.trim().length > 5 && isShouted(line))
+                        !(trimmed.length > 5 && isShouted(line))
                 }.take(DESCRIPTION_TAKE_LINES)
                 .joinToString(" ")
 
@@ -1471,7 +1471,7 @@ internal class NeuroTokenizer(
         val descriptionWords =
             video.description
                 .takeIf { it.isNotBlank() }
-                ?.let { tokenize(it.lines().take(DESCRIPTION_TAKE_LINES).joinToString(" "), han).toSet() }
+                ?.let { tokenize(it.lineSequence().take(DESCRIPTION_TAKE_LINES).joinToString(" "), han).toSet() }
                 .orEmpty()
         val confirmedTags = tags.filter { tag -> tag.words.any { it in titleWords || it in descriptionWords } }
         val tagPhrases = tags.flatMapTo(HashSet(), ::tagPhrases)

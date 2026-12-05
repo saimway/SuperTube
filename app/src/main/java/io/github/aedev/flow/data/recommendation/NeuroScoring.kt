@@ -580,18 +580,21 @@ internal object NeuroScoring {
     }
 
     private const val MAX_VIDEO_CHANNEL_LOOKUP = 4096
-    private val videoChannelLookup = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val videoChannelLock = Any()
+    private val videoChannelLookup =
+        object : LinkedHashMap<String, String>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+                size > MAX_VIDEO_CHANNEL_LOOKUP
+        }
 
     fun recordVideoChannel(
         videoId: String,
         channelId: String,
     ) {
         if (videoId.isBlank() || channelId.isBlank()) return
-        if (videoChannelLookup.size >= MAX_VIDEO_CHANNEL_LOOKUP && !videoChannelLookup.containsKey(videoId)) {
-            val evict = videoChannelLookup.keys.firstOrNull()
-            if (evict != null) videoChannelLookup.remove(evict)
+        synchronized(videoChannelLock) {
+            videoChannelLookup[videoId] = channelId
         }
-        videoChannelLookup[videoId] = channelId
     }
 
     /** Precomputes channel completion boosts once per [rank] pass (replaces O(C * H) loop). */
@@ -603,13 +606,15 @@ internal object NeuroScoring {
         val sevenDaysMs = 7L * 24 * 3600 * 1000L
         val maxCompletionByChannel = HashMap<String, Float>()
         val countByChannel = HashMap<String, Int>()
-        for ((vId, entry) in watchHistory) {
-            val chId = videoChannelLookup[vId] ?: continue
-            val isRecent = entry.timestamp <= 0L || (now - entry.timestamp) in 0L..sevenDaysMs
-            if (isRecent && entry.percentWatched >= 0.50f) {
-                countByChannel[chId] = (countByChannel[chId] ?: 0) + 1
-                val prev = maxCompletionByChannel[chId] ?: 0f
-                if (entry.percentWatched > prev) maxCompletionByChannel[chId] = entry.percentWatched
+        synchronized(videoChannelLock) {
+            for ((vId, entry) in watchHistory) {
+                val chId = videoChannelLookup[vId] ?: continue
+                val isRecent = entry.timestamp <= 0L || (now - entry.timestamp) in 0L..sevenDaysMs
+                if (isRecent && entry.percentWatched >= 0.50f) {
+                    countByChannel[chId] = (countByChannel[chId] ?: 0) + 1
+                    val prev = maxCompletionByChannel[chId] ?: 0f
+                    if (entry.percentWatched > prev) maxCompletionByChannel[chId] = entry.percentWatched
+                }
             }
         }
         if (countByChannel.isEmpty()) return emptyMap()
@@ -765,6 +770,13 @@ internal object NeuroScoring {
         if (rejectionPatterns.isNotEmpty() && calculateRejectionPatternPenalty(videoVector, rejectionPatterns, now) < 0.9) {
             return 0.0
         }
+        return calculateCravingBoostUnchecked(videoVector, sessionIntent)
+    }
+
+    private fun calculateCravingBoostUnchecked(
+        videoVector: ContentVector,
+        sessionIntent: SessionIntent,
+    ): Double {
         val cravingTopic = sessionIntent.activeCravingTopic ?: return 0.0
         val intensity = sessionIntent.cravingIntensity
         if (intensity <= 0f) return 0.0
@@ -805,6 +817,13 @@ internal object NeuroScoring {
         if (rejectionPatterns.isNotEmpty() && calculateRejectionPatternPenalty(videoVector, rejectionPatterns, now) < 0.9) {
             return 0.0
         }
+        return calculateTopicStoppingBoostUnchecked(videoVector, sessionIntent)
+    }
+
+    private fun calculateTopicStoppingBoostUnchecked(
+        videoVector: ContentVector,
+        sessionIntent: SessionIntent,
+    ): Double {
         val cravingTopic = sessionIntent.activeCravingTopic ?: return 0.0
         val intensity = sessionIntent.cravingIntensity
         if (intensity <= 0f) return 0.0
@@ -1619,9 +1638,23 @@ internal object NeuroScoring {
         // and avoidance penalties so skipped/rejected/avoided topics cannot rebound past them.
         totalScore += calculateMomentumBoost(videoVector, p.recentInteractions, personalityScore)
 
-        totalScore += calculateCravingBoost(videoVector, p.sessionIntent, brain.rejectionPatterns, p.now)
+        val rejectionPenalty =
+            if (brain.rejectionPatterns.isNotEmpty()) {
+                calculateRejectionPatternPenalty(videoVector, brain.rejectionPatterns, p.now)
+            } else {
+                1.0
+            }
 
-        totalScore += calculateTopicStoppingBoost(videoVector, p.sessionIntent, brain.rejectionPatterns, p.now)
+        if (rejectionPenalty >= 0.9 && p.sessionIntent.activeCravingTopic != null && p.sessionIntent.cravingIntensity > 0f) {
+            val cravingBoost = calculateCravingBoostUnchecked(videoVector, p.sessionIntent)
+            val stoppingBoost =
+                if (p.sessionIntent.shortsConsecutiveSkips >= 2 || p.sessionIntent.consecutiveSkips >= 2) {
+                    calculateTopicStoppingBoostUnchecked(videoVector, p.sessionIntent)
+                } else {
+                    0.0
+                }
+            totalScore += maxOf(cravingBoost, stoppingBoost)
+        }
 
         totalScore += explorationBonus(videoVector, brain, p.exploreWeight)
 
@@ -1629,7 +1662,7 @@ internal object NeuroScoring {
 
         totalScore *= antiRecommendationPenalty(videoVector, p.preparedNegativeVectors)
 
-        totalScore *= calculateRejectionPatternPenalty(videoVector, brain.rejectionPatterns, p.now)
+        totalScore *= rejectionPenalty
 
         if (brain.languagePenalties.isNotEmpty() && !isSub) {
             val lang = NeuroLanguages.detectContentLanguage(video.title, video.channelName)
@@ -1758,37 +1791,69 @@ internal object NeuroScoring {
                     .toSet()
             }
 
+        fun isTitleSimilarInRecentWindow(
+            title: String,
+            threshold: Double,
+        ): Boolean {
+            val start = (finalPlaylist.size - 5).coerceAtLeast(0)
+            if (start >= finalPlaylist.size) return false
+            val tokens1 = tokenCache.getOrPut(title) { tokenizer.tokenizeForSimilarity(title) }
+            for (idx in start until finalPlaylist.size) {
+                val existingTitle = finalPlaylist[idx].title
+                val tokens2 = tokenCache.getOrPut(existingTitle) { tokenizer.tokenizeForSimilarity(existingTitle) }
+                if (NeuroVectorMath.calculateTitleSimilarity(tokens1, tokens2) > threshold) return true
+            }
+            return false
+        }
+
+        fun countRecentChannel(
+            channelId: String,
+            window: Int,
+        ): Int {
+            var count = 0
+            val start = (finalPlaylist.size - window).coerceAtLeast(0)
+            for (idx in start until finalPlaylist.size) {
+                if (finalPlaylist[idx].channelId == channelId) count++
+            }
+            return count
+        }
+
+        fun countRecentTopic(
+            topic: String,
+            window: Int,
+        ): Int {
+            var count = 0
+            val start = (topicWindow.size - window).coerceAtLeast(0)
+            for (idx in start until topicWindow.size) {
+                if (topicWindow[idx] == topic) count++
+            }
+            return count
+        }
+
+        val primaryTopics =
+            Array(candidates.size) { i ->
+                candidates[i].vector.topics
+                    .maxByOrNull { it.value }
+                    ?.key
+                    ?.let { stripDomainTag(it) }
+                    .orEmpty()
+            }
+
         // Phase 1: Strict diversity
-        val deferredHighQuality = mutableListOf<ScoredVideo>()
-        val phase1Candidates = candidates.toMutableList()
-        val phase1Iterator = phase1Candidates.iterator()
+        val deferredHighQuality = mutableListOf<Int>()
+        val phase1Consumed = BooleanArray(candidates.size)
         var explorationCount = 0
         val topScore = candidates.firstOrNull()?.score ?: 0.0
 
-        while (phase1Iterator.hasNext() &&
-            finalPlaylist.size < DIVERSITY_PHASE1_TARGET
-        ) {
-            val current = phase1Iterator.next()
-            val primaryTopic =
-                current.vector.topics
-                    .maxByOrNull { it.value }
-                    ?.key
-                    ?.let { stripDomainTag(it) } ?: ""
+        for (i in candidates.indices) {
+            if (finalPlaylist.size >= DIVERSITY_PHASE1_TARGET) break
+            val current = candidates[i]
+            val primaryTopic = primaryTopics[i]
 
-            val channelCount =
-                channelWindow
-                    .count { it == current.video.channelId }
+            val channelCount = channelWindow.count { it == current.video.channelId }
             val topicCount = topicWindow.count { it == primaryTopic }
 
-            val isTitleSimilar =
-                finalPlaylist
-                    .takeLast(5)
-                    .any { existing ->
-                        val tokens1 = tokenCache.getOrPut(current.video.title) { tokenizer.tokenizeForSimilarity(current.video.title) }
-                        val tokens2 = tokenCache.getOrPut(existing.title) { tokenizer.tokenizeForSimilarity(existing.title) }
-                        NeuroVectorMath.calculateTitleSimilarity(tokens1, tokens2) >
-                            TITLE_SIMILARITY_STRICT
-                    }
+            val isTitleSimilar = isTitleSimilarInRecentWindow(current.video.title, TITLE_SIMILARITY_STRICT)
 
             val isNovelTopic =
                 primaryTopic.isNotEmpty() &&
@@ -1822,70 +1887,42 @@ internal object NeuroScoring {
                 }
                 if (qualifiesForExploration) explorationCount++
                 placed(current, if (qualifiesForExploration) DiversityPhase.EXPLORATION else DiversityPhase.STRICT)
-                phase1Iterator.remove()
+                phase1Consumed[i] = true
             } else if (topScore > 0 &&
                 current.score > (topScore * 0.8)
             ) {
-                deferredHighQuality.add(current)
-                phase1Iterator.remove()
+                deferredHighQuality.add(i)
+                phase1Consumed[i] = true
             }
         }
 
         // Phase 2: Deferred quality (preserves channel & consecutive-topic spacing)
-        deferredHighQuality.sortByDescending { it.score }
-        for (scored in deferredHighQuality) {
-            val recentChannels =
-                finalPlaylist
-                    .takeLast(7)
-                    .map { it.channelId }
-            val channelOk =
-                recentChannels
-                    .count { it == scored.video.channelId } < 1
-            val primaryTopic =
-                scored.vector.topics
-                    .maxByOrNull { it.value }
-                    ?.key
-                    ?.let { stripDomainTag(it) } ?: ""
-            val topicOk =
-                primaryTopic.isEmpty() ||
-                    topicWindow.takeLast(3).count { it == primaryTopic } < 2
-            val titleOk =
-                finalPlaylist
-                    .takeLast(5)
-                    .none { existing ->
-                        val tokens1 = tokenCache.getOrPut(scored.video.title) { tokenizer.tokenizeForSimilarity(scored.video.title) }
-                        val tokens2 = tokenCache.getOrPut(existing.title) { tokenizer.tokenizeForSimilarity(existing.title) }
-                        NeuroVectorMath.calculateTitleSimilarity(tokens1, tokens2) >
-                            TITLE_SIMILARITY_RELAXED
-                    }
+        val phase3Indices = ArrayList<Int>(candidates.size)
+        for (i in candidates.indices) {
+            if (!phase1Consumed[i]) phase3Indices.add(i)
+        }
+        deferredHighQuality.sortByDescending { candidates[it].score }
+        for (idx in deferredHighQuality) {
+            val scored = candidates[idx]
+            val channelOk = countRecentChannel(scored.video.channelId, 7) < 1
+            val primaryTopic = primaryTopics[idx]
+            val topicOk = primaryTopic.isEmpty() || countRecentTopic(primaryTopic, 3) < 2
+            val titleOk = !isTitleSimilarInRecentWindow(scored.video.title, TITLE_SIMILARITY_RELAXED)
             if (channelOk && topicOk && titleOk && !(dropUnrelated && isUnrelated(scored))) {
                 finalPlaylist.add(scored.video)
                 if (primaryTopic.isNotEmpty()) topicWindow.add(primaryTopic)
                 placed(scored, DiversityPhase.DEFERRED)
             } else {
-                phase1Candidates.add(scored)
+                phase3Indices.add(idx)
             }
         }
 
         // Phase 3: Relaxed fill
-        phase1Candidates.sortByDescending { it.score }
-        for (scored in phase1Candidates) {
-            val recentChannels =
-                finalPlaylist
-                    .takeLast(5)
-                    .map { it.channelId }
-            val channelSpam =
-                recentChannels
-                    .count { it == scored.video.channelId } >= 2
-            val titleSimilar =
-                finalPlaylist
-                    .takeLast(5)
-                    .any { existing ->
-                        val tokens1 = tokenCache.getOrPut(scored.video.title) { tokenizer.tokenizeForSimilarity(scored.video.title) }
-                        val tokens2 = tokenCache.getOrPut(existing.title) { tokenizer.tokenizeForSimilarity(existing.title) }
-                        NeuroVectorMath.calculateTitleSimilarity(tokens1, tokens2) >
-                            TITLE_SIMILARITY_RELAXED
-                    }
+        phase3Indices.sortByDescending { candidates[it].score }
+        for (idx in phase3Indices) {
+            val scored = candidates[idx]
+            val channelSpam = countRecentChannel(scored.video.channelId, 5) >= 2
+            val titleSimilar = isTitleSimilarInRecentWindow(scored.video.title, TITLE_SIMILARITY_RELAXED)
             if (!channelSpam && !titleSimilar && !(dropUnrelated && isUnrelated(scored))) {
                 finalPlaylist.add(scored.video)
                 placed(scored, DiversityPhase.RELAXED)

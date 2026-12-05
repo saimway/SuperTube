@@ -273,7 +273,9 @@ data class PlayerResponse(
 
             @Serializable
             data class ColorInfo(
+                val primaries: String? = null,
                 val transferCharacteristics: String? = null,
+                val matrixCoefficients: String? = null,
             ) {
                 /** HDR is carried by the transfer curve: PQ (HDR10) or HLG. */
                 val isHdr: Boolean

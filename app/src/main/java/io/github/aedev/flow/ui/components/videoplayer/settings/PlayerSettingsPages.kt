@@ -39,6 +39,7 @@ internal fun PlayerSettingsQualityPage(
     onQualitySelected: (QualityOption) -> Unit,
 ) {
     val autoLabel = stringResource(R.string.quality_auto)
+    val hdrLabel = stringResource(R.string.download_quality_hdr)
     val selectorOptions =
         availableQualities.map { quality ->
             MediaQualitySelectorOption(
@@ -51,6 +52,8 @@ internal fun PlayerSettingsQualityPage(
                         .takeIf { it.isNotBlank() }
                         ?.let(VideoCodecUtils::codecLabelFromKey)
                         .orEmpty(),
+                isHdr = quality.isHdr,
+                hdrLabel = hdrLabel,
                 selected = quality.isSelected(currentQuality, currentQualityKey),
             )
         }

@@ -17,10 +17,12 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aedev.flow.R
+import io.github.aedev.flow.data.local.HdrMode
 import io.github.aedev.flow.data.local.MusicAudioQuality
 import io.github.aedev.flow.data.local.ThumbnailQuality
 import io.github.aedev.flow.data.local.VideoCodec
 import io.github.aedev.flow.data.local.VideoQuality
+import io.github.aedev.flow.player.hdr.HdrCapability
 import io.github.aedev.flow.ui.components.settings.SettingsPage
 import io.github.aedev.flow.ui.components.settings.SettingsTabs
 import io.github.aedev.flow.ui.components.settings.nav
@@ -41,6 +43,7 @@ private enum class QualityPicker {
     SHORTS_MOBILE,
     CODEC,
     FALLBACK_CODEC,
+    HDR,
     THUMBNAILS_WIFI,
     THUMBNAILS_MOBILE,
 }
@@ -60,6 +63,9 @@ internal fun QualitySettingsScreen(
     val music by viewModel.music.collectAsStateWithLifecycle()
     val codec by viewModel.codec.collectAsStateWithLifecycle()
     val fallbackCodec by viewModel.fallbackCodec.collectAsStateWithLifecycle()
+    val hdrMode by viewModel.hdrMode.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val displaySupportsHdr = remember(context) { HdrCapability.isDisplayHdrSupported(context) }
     val thumbnailsWifi by viewModel.thumbnailsWifi.collectAsStateWithLifecycle()
     val thumbnailsMobile by viewModel.thumbnailsMobile.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableStateOf(tab ?: SettingsTabs.QUALITY_VIDEO) }
@@ -77,6 +83,15 @@ internal fun QualitySettingsScreen(
     val shortsMobileLabel = stringResource(videoQualityLabel(shortsMobile))
     val codecLabel = codecLabel(codec)
     val fallbackLabel = codecLabel(fallbackCodec)
+    val hdrLabel = hdrModeLabel(hdrMode)
+    val hdrDeviceNote =
+        stringResource(
+            if (displaySupportsHdr) {
+                R.string.settings_quality_hdr_device_supported
+            } else {
+                R.string.settings_quality_hdr_device_unsupported
+            },
+        )
     val thumbnailsWifiLabel = stringResource(thumbnailQualityLabel(thumbnailsWifi))
     val thumbnailsMobileLabel = stringResource(thumbnailQualityLabel(thumbnailsMobile))
     val musicLabels = MusicQualities.associateWith { stringResource(musicQualityLabel(it)) }
@@ -145,6 +160,12 @@ internal fun QualitySettingsScreen(
                                 QualityPicker.FALLBACK_CODEC
                         })
                     }
+                    nav(
+                        QualityIndex.hdr,
+                        value = "$hdrLabel · $hdrDeviceNote",
+                        showChevron = false,
+                        onClick = { picker = QualityPicker.HDR },
+                    )
                 }
                 notice("quality.video.notice", text = { stringResource(R.string.video_quality_warning) }, icon = Icons.Outlined.DataUsage)
                 group(key = "quality.thumbnails", header = R.string.settings_section_thumbnails) {
@@ -175,6 +196,7 @@ internal fun QualitySettingsScreen(
                     shortsMobile,
                     codec,
                     fallbackCodec,
+                    hdrMode,
                     thumbnailsWifi,
                     thumbnailsMobile,
                 ),
@@ -191,6 +213,7 @@ private data class QualityPickerState(
     val shortsMobile: VideoQuality,
     val codec: VideoCodec,
     val fallbackCodec: VideoCodec,
+    val hdrMode: HdrMode,
     val thumbnailsWifi: ThumbnailQuality,
     val thumbnailsMobile: ThumbnailQuality,
 )
@@ -290,5 +313,34 @@ private fun QualityPickerDialog(
                 onDismiss = onDismiss,
             )
         }
+
+        QualityPicker.HDR -> {
+            FlowChoiceDialog(
+                title = stringResource(R.string.settings_quality_hdr),
+                options =
+                    HdrMode.entries.map { mode ->
+                        FlowChoice(mode, hdrModeLabel(mode), hdrModeDescription(mode))
+                    },
+                selected = state.hdrMode,
+                onSelect = viewModel::setHdrMode,
+                onDismiss = onDismiss,
+            )
+        }
     }
 }
+
+@Composable
+private fun hdrModeLabel(mode: HdrMode): String =
+    when (mode) {
+        HdrMode.AUTO -> stringResource(R.string.settings_quality_hdr_auto)
+        HdrMode.ON -> stringResource(R.string.settings_quality_hdr_on)
+        HdrMode.OFF -> stringResource(R.string.settings_quality_hdr_off)
+    }
+
+@Composable
+private fun hdrModeDescription(mode: HdrMode): String =
+    when (mode) {
+        HdrMode.AUTO -> stringResource(R.string.settings_quality_hdr_auto_desc)
+        HdrMode.ON -> stringResource(R.string.settings_quality_hdr_on_desc)
+        HdrMode.OFF -> stringResource(R.string.settings_quality_hdr_off_desc)
+    }

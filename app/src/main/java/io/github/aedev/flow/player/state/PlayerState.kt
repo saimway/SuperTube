@@ -12,6 +12,7 @@ data class EnhancedPlayerState(
     val currentQuality: Int = 0,
     val effectiveQuality: Int = 0,
     val currentQualityKey: String? = null,
+    val currentIsHdr: Boolean = false,
     val currentAudioTrack: Int = 0,
     val sourceVideoAspectRatio: Float? = null,
     val availableQualities: List<QualityOption> = emptyList(),
@@ -52,6 +53,7 @@ data class QualityOption(
     val bitrate: Long,
     val codecKey: String = "",
     val streamKey: String? = null,
+    val isHdr: Boolean = false,
 )
 
 // audio track option for the audio selector.

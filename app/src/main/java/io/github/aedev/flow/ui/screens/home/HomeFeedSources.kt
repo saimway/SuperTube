@@ -65,25 +65,28 @@ class HomeFeedSources
 
         suspend fun historySeedInputs(): List<GraphSeedInput> =
             graphSeedInputsFromHistory(viewHistory.getRecentVideoHistory(HISTORY_SEED_MAX * 3, includeShorts = false))
-                .withoutDisliked()
+                .withoutDisliked(dislikedIdsOrFetch(null))
 
-        internal suspend fun gatherSavedSeedSources(): SavedSeedSources {
+        internal suspend fun gatherSavedSeedSources(dislikedIds: Set<String>? = null): SavedSeedSources {
+            val disliked = dislikedIdsOrFetch(dislikedIds)
             val historySeeds =
                 runCatching {
                     graphSeedInputsFromHistory(viewHistory.getRecentVideoHistory(HISTORY_SEED_MAX * 3, includeShorts = false))
-                        .withoutDisliked()
+                        .withoutDisliked(disliked)
                 }.getOrElse { emptyList() }
-            return SavedSeedSources(historySeeds, likedSeedInputs(), playlistSeedInputs().withoutDisliked())
+            return SavedSeedSources(historySeeds, likedSeedInputs(), playlistSeedInputs().withoutDisliked(disliked))
         }
+
+        private suspend fun dislikedIdsOrFetch(existing: Set<String>?): Set<String> =
+            existing ?: runCatching { likedVideosRepository.dislikedVideoIds() }.getOrElse { emptySet() }
 
         /** A disliked video must never open a related lane, however much of it was watched (#907). */
-        private suspend fun List<GraphSeedInput>.withoutDisliked(): List<GraphSeedInput> {
-            val disliked = runCatching { likedVideosRepository.dislikedVideoIds() }.getOrElse { emptySet() }
-            return if (disliked.isEmpty()) this else filterNot { it.id in disliked }
-        }
+        private fun List<GraphSeedInput>.withoutDisliked(disliked: Set<String>): List<GraphSeedInput> =
+            if (disliked.isEmpty()) this else filterNot { it.id in disliked }
 
         /** Seeds for lasting interests: likes, saved playlists and the watches older than the recent window. */
-        suspend fun longTermSeedInputs(): List<GraphSeedInput> {
+        suspend fun longTermSeedInputs(dislikedIds: Set<String>? = null): List<GraphSeedInput> {
+            val disliked = dislikedIdsOrFetch(dislikedIds)
             val olderHistory =
                 runCatching {
                     graphSeedInputsFromHistory(
@@ -91,7 +94,7 @@ class HomeFeedSources
                         max = LONG_TERM_HISTORY_MAX,
                     ).drop(HISTORY_SEED_MAX)
                 }.getOrElse { emptyList() }
-            return (likedSeedInputs() + playlistSeedInputs() + olderHistory).distinctBy { it.id }.withoutDisliked()
+            return (likedSeedInputs() + playlistSeedInputs() + olderHistory).distinctBy { it.id }.withoutDisliked(disliked)
         }
 
         private suspend fun likedSeedInputs(): List<GraphSeedInput> =

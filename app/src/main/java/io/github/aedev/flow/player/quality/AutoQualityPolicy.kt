@@ -1,6 +1,7 @@
 package io.github.aedev.flow.player.quality
 
 import io.github.aedev.flow.player.config.PlayerConfig
+import io.github.aedev.flow.player.hdr.VideoHdrRegistry
 import io.github.aedev.flow.player.stream.VideoCodecUtils
 import org.schabi.newpipe.extractor.stream.VideoStream
 
@@ -15,15 +16,23 @@ internal object AutoQualityPolicy {
         streams: List<VideoStream>,
         estimateBps: Long,
         preferredCodec: String?,
+        allowHdr: Boolean = true,
     ): VideoStream? {
         if (streams.isEmpty()) return null
+        val pool =
+            if (allowHdr) {
+                streams
+            } else {
+                streams.filterNot(VideoHdrRegistry::isHdrStream).ifEmpty { streams }
+            }
         val budget = (estimateBps * PlayerConfig.AUTO_BANDWIDTH_FRACTION).toLong()
-        val fitting = streams.filter { it.bitrate.toLong() in 1..budget }
-        val height = (fitting.ifEmpty { null }?.maxOf(::height)) ?: streams.minOf(::height)
-        return streams
+        val fitting = pool.filter { it.bitrate.toLong() in 1..budget }
+        val height = (fitting.ifEmpty { null }?.maxOf(::height)) ?: pool.minOf(::height)
+        return pool
             .filter { height(it) == height }
             .minWithOrNull(
                 compareBy<VideoStream> { VideoCodecUtils.codecRankWithPreference(it, preferredCodec) }
+                    .thenBy { if (allowHdr && !VideoHdrRegistry.isHdrStream(it)) 1 else 0 }
                     .thenBy { if (it.bitrate <= budget) 0 else 1 }
                     .thenByDescending { it.bitrate },
             )
@@ -69,10 +78,12 @@ internal object AutoQualityPolicy {
         val candidates = streams.filter(side).ifEmpty { return null }
         val height = if (nearestFirst) candidates.minOf(::height) else candidates.maxOf(::height)
         val codec = VideoCodecUtils.codecKeyFromStream(current)
+        val currentHdr = VideoHdrRegistry.isHdrStream(current)
         return candidates
             .filter { height(it) == height }
             .minWithOrNull(
-                compareBy<VideoStream> { if (VideoCodecUtils.codecKeyFromStream(it) == codec) 0 else 1 }
+                compareBy<VideoStream> { if (VideoHdrRegistry.isHdrStream(it) == currentHdr) 0 else 1 }
+                    .thenBy { if (VideoCodecUtils.codecKeyFromStream(it) == codec) 0 else 1 }
                     .thenBy { VideoCodecUtils.codecRankWithPreference(it, preferredCodec) }
                     .thenByDescending { it.bitrate },
             )

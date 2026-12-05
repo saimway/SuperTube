@@ -81,7 +81,12 @@ internal object AdaptiveDashManifest {
                 .setWidth(itag.width.takeIf { it > 0 } ?: Format.NO_VALUE)
                 .setHeight(itag.height.takeIf { it > 0 } ?: Format.NO_VALUE)
                 .setFrameRate(itag.fps.takeIf { it > 0 }?.toFloat() ?: Format.NO_VALUE.toFloat())
-                .build()
+                .apply {
+                    io.github.aedev.flow.player.hdr.VideoHdrRegistry
+                        .colorSpecFor(stream)
+                        ?.toMedia3ColorInfo()
+                        ?.let(::setColorInfo)
+                }.build()
         val segmentBase =
             SegmentBase.SingleSegmentBase(
                 RangedUri(null, itag.initStart.toLong(), (itag.initEnd - itag.initStart + 1).toLong()),

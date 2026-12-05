@@ -13,11 +13,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,7 +26,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -220,14 +219,17 @@ internal fun QueuePullUpSheet(
     content: @Composable (cornerRadius: Dp, dragHandleModifier: Modifier) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val queueFraction = state.fraction()
-    val clampedOffset = state.offset()
+    val backEnabled by remember(state) { derivedStateOf { state.isActive && state.fraction() > 0.05f } }
+    val isSheetVisible by remember(state) {
+        derivedStateOf { state.isActive || state.offset() < state.hiddenY - 1f }
+    }
+    val isFullyExpanded by remember(state) { derivedStateOf { state.fraction() >= 0.99f } }
 
-    BackHandler(enabled = state.isActive && queueFraction > 0.05f) {
+    BackHandler(enabled = backEnabled) {
         state.close()
     }
 
-    val cornerRadius = 28.dp * (1f - queueFraction)
+    val cornerRadius = if (isFullyExpanded) 0.dp else 28.dp
 
     var handleDragActive by remember { mutableStateOf(false) }
     var handleDragTotal by remember { mutableFloatStateOf(0f) }
@@ -307,18 +309,14 @@ internal fun QueuePullUpSheet(
             }
         }
 
-    if (state.isActive || clampedOffset < state.hiddenY - 1f) {
+    if (isSheetVisible) {
         Box(
             modifier =
                 modifier
-                    .offset { IntOffset(0, clampedOffset.roundToInt()) }
+                    .offset { IntOffset(0, state.offset().roundToInt()) }
                     .fillMaxWidth()
                     .fillMaxHeight()
-                    .shadow(
-                        elevation = (18.dp * queueFraction),
-                        shape = RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius),
-                        clip = false,
-                    ).nestedScroll(nestedScrollConnection),
+                    .nestedScroll(nestedScrollConnection),
         ) {
             content(cornerRadius, dragHandleModifier)
         }

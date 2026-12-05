@@ -1,6 +1,7 @@
 package io.github.aedev.flow.player.stream
 
 import io.github.aedev.flow.data.local.VideoQuality
+import io.github.aedev.flow.player.hdr.VideoHdrRegistry
 import io.github.aedev.flow.player.quality.QualityManager
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.VideoStream
@@ -18,6 +19,7 @@ object ServicePlaybackStreamSelector {
         preferredQuality: VideoQuality,
         preferredAudioLanguage: String,
         preferredCodecKey: String = "auto",
+        allowHdr: Boolean = true,
     ): Pair<VideoStream?, AudioStream?> {
         val audioStream =
             AudioStreamSelector.selectPreferredAudioStream(
@@ -25,13 +27,19 @@ object ServicePlaybackStreamSelector {
                 preferredAudioLanguage = preferredAudioLanguage,
             )
 
-        val videoStreams =
+        val supportedVideoStreams =
             videoCandidates
                 .filter {
                     val mime = it.format?.mimeType
                     mime?.contains("mp4", ignoreCase = true) == true ||
                         mime?.contains("webm", ignoreCase = true) == true
                 }
+        val videoStreams =
+            if (allowHdr) {
+                supportedVideoStreams
+            } else {
+                supportedVideoStreams.filterNot(VideoHdrRegistry::isHdrStream).ifEmpty { supportedVideoStreams }
+            }
 
         val selectedVideoStream =
             when (preferredQuality) {
@@ -48,7 +56,8 @@ object ServicePlaybackStreamSelector {
                                     QualityManager.normalizeQualityHeight(VideoCodecUtils.qualityHeightFromStream(it)) -
                                         preferredQuality.height,
                                 )
-                            }.thenBy { VideoCodecUtils.codecRankWithPreference(it, preferredCodecKey) }
+                            }.thenBy { if (allowHdr) !VideoHdrRegistry.isHdrStream(it) else false }
+                                .thenBy { VideoCodecUtils.codecRankWithPreference(it, preferredCodecKey) }
                                 .thenByDescending { it.bitrate },
                         ).firstOrNull()
                 }

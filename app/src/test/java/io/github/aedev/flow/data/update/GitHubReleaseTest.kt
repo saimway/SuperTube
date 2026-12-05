@@ -43,6 +43,9 @@ class GitHubReleaseTest {
     @Test
     fun `versions compare numerically and ignore the prefix and suffix`() {
         assertThat(AppVersions.isNewer("v2.10.0", "2.9.9")).isTrue()
+        assertThat(AppVersions.isNewer("v4.0", "3.9")).isTrue()
+        assertThat(AppVersions.isNewer("4.0", "3.0.8")).isTrue()
+        assertThat(AppVersions.isNewer("4.0", "4.0")).isFalse()
         assertThat(AppVersions.isNewer("v2.2.5", "2.2.5-debug")).isFalse()
         assertThat(AppVersions.isNewer("2.2", "2.2.0")).isFalse()
         assertThat(AppVersions.isNewer("v2.2.1", "2.3.0")).isFalse()

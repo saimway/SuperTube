@@ -25,6 +25,8 @@ object InnerTubeStreamBridge {
                     ?: "${height}p"
 
             try {
+                io.github.aedev.flow.player.hdr.VideoHdrRegistry
+                    .register(url, format.colorInfo)
                 VideoStream
                     .Builder()
                     .setId(format.itag.toString())

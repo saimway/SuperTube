@@ -286,7 +286,7 @@ internal fun MusicLyricsSheet(
 
             LyricsBottomBar(
                 isPlaying = isPlaying,
-                isBuffering = isBuffering,
+                isBuffering = isBuffering && visible,
                 onBack = { onDismissState.value() },
                 onTogglePlayPause = onTogglePlayPause,
                 onMenu = { showActionsSheet = true },

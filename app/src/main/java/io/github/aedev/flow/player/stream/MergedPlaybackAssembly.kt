@@ -16,6 +16,7 @@ object MergedPlaybackAssembly {
         quality: VideoQuality,
         preferredAudioLanguage: String,
         preferredCodecKey: String,
+        allowHdr: Boolean = true,
     ): Pair<VideoStream?, AudioStream?> {
         val innerTubeVideoStreams = InnerTubeStreamBridge.convertVideoFormats(innerTubeVideoFormats)
         val innerTubeAudioStreams = InnerTubeStreamBridge.convertAudioFormats(innerTubeAudioFormats)
@@ -25,6 +26,7 @@ object MergedPlaybackAssembly {
             preferredQuality = quality,
             preferredAudioLanguage = preferredAudioLanguage,
             preferredCodecKey = preferredCodecKey,
+            allowHdr = allowHdr,
         )
     }
 }

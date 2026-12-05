@@ -45,6 +45,7 @@ import io.github.aedev.flow.innertube.pages.HomePage
 import io.github.aedev.flow.innertube.pages.MoodAndGenres
 import io.github.aedev.flow.player.EnhancedMusicPlayerManager
 import io.github.aedev.flow.utils.PerformanceDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -66,6 +67,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import kotlin.random.Random
@@ -239,7 +241,6 @@ class MusicViewModel
                     val ranked =
                         musicBrain
                             .rankTracks(combinedPool, "heavy_rotation")
-                            .dedupeCanonicalSongs()
                             .prioritizeDistinctArtists()
                             .take(26)
                     if (ranked.isNotEmpty()) {
@@ -388,29 +389,51 @@ class MusicViewModel
             }
         }
 
-        private val artistDetailsCache = ConcurrentHashMap<String, Deferred<ArtistDetails?>>()
-        private val relatedCache = ConcurrentHashMap<String, Deferred<RelatedMusic?>>()
-        private val relatedFromGraph = AtomicInteger()
-        private val relatedFromNetwork = AtomicInteger()
+        private class SessionFetchCache<V>(
+            private val maxEntries: Int,
+            private val scope: kotlinx.coroutines.CoroutineScope,
+        ) {
+            private val map = ConcurrentHashMap<String, Deferred<V?>>()
+            private val order = ConcurrentLinkedQueue<String>()
 
-        private suspend fun <V> ConcurrentHashMap<String, Deferred<V?>>.fetchOnce(
-            key: String,
-            fetch: suspend () -> V?,
-        ): V? {
-            while (size >= SESSION_CACHE_LIMIT) {
-                val victim = entries.firstOrNull { it.value.isCompleted }?.key ?: keys.firstOrNull() ?: break
-                remove(victim)
-            }
-            val deferred =
-                computeIfAbsent(key) {
-                    viewModelScope.async(PerformanceDispatcher.networkIO, start = CoroutineStart.LAZY) {
-                        runCatching { fetch() }.getOrNull()
+            suspend fun fetchOnce(
+                key: String,
+                fetch: suspend () -> V?,
+            ): V? {
+                while (map.size >= maxEntries) {
+                    val oldest = order.poll()
+                    if (oldest == null) {
+                        val victim = map.entries.firstOrNull { it.value.isCompleted }?.key ?: map.keys.firstOrNull() ?: break
+                        map.remove(victim)
+                    } else {
+                        map.remove(oldest)
                     }
                 }
-            val value = deferred.await()
-            if (value == null) remove(key, deferred)
-            return value
+                var inserted = false
+                val deferred =
+                    map.computeIfAbsent(key) {
+                        inserted = true
+                        scope.async(PerformanceDispatcher.networkIO, start = CoroutineStart.LAZY) {
+                            try {
+                                fetch()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    }
+                if (inserted) order.offer(key)
+                val value = deferred.await()
+                if (value == null) map.remove(key, deferred)
+                return value
+            }
         }
+
+        private val artistDetailsCache = SessionFetchCache<ArtistDetails>(SESSION_CACHE_LIMIT, viewModelScope)
+        private val relatedCache = SessionFetchCache<RelatedMusic>(SESSION_CACHE_LIMIT, viewModelScope)
+        private val relatedFromGraph = AtomicInteger()
+        private val relatedFromNetwork = AtomicInteger()
 
         private suspend fun cachedRelated(
             seedId: String,

@@ -524,13 +524,15 @@ class HomeViewModel
                 showOnHome = playerPreferences.homeSubscriptionsEnabled.first(),
             )
 
-        private suspend fun feedExclusions(): FeedExclusions =
-            runCatching { FlowNeuroEngine.feedExclusions() }
+        private suspend fun feedExclusions(hiddenChannels: Set<String>? = null): FeedExclusions {
+            val hidden = hiddenChannels ?: subscriptionScope().hidden
+            return runCatching { FlowNeuroEngine.feedExclusions() }
                 .getOrDefault(FeedExclusions.NONE)
-                .hidingChannels(subscriptionScope().hidden)
+                .hidingChannels(hidden)
+        }
 
-        private suspend fun cacheFilters(): HomeFeedCacheFilters =
-            HomeFeedCacheFilters(watchedVideoIds = watchedVideoIds.value, exclusions = feedExclusions())
+        private suspend fun cacheFilters(hiddenChannels: Set<String>? = null): HomeFeedCacheFilters =
+            HomeFeedCacheFilters(watchedVideoIds = watchedVideoIds.value, exclusions = feedExclusions(hiddenChannels))
 
         private fun hydratePersistentHomeFeed() {
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
@@ -604,7 +606,8 @@ class HomeViewModel
                         }
                         currentQueryIndex = 0
 
-                        val userSubs = subscriptionScope().boosted
+                        val subScope = subscriptionScope()
+                        val userSubs = subScope.boosted
                         val region = playerPreferences.trendingRegion.first()
                         val fetchStart = System.currentTimeMillis()
 
@@ -636,7 +639,9 @@ class HomeViewModel
                                             val seedInputs = if (forceRefresh) rawSeeds.shuffled() else rawSeeds
                                             val longTermInputs = feedSources.longTermSeedInputs()
                                             val seedIds = FlowNeuroEngine.selectRelatedSeeds(seedInputs, MAX_RELATED_SEEDS, longTermInputs)
-                                            feedSources.fetchRelatedGraph(seedInputs + longTermInputs, seedIds, ::cacheFilters)
+                                            feedSources.fetchRelatedGraph(seedInputs + longTermInputs, seedIds) {
+                                                cacheFilters(subScope.hidden)
+                                            }
                                         }
 
                                     Wave1FeedResults(
@@ -657,23 +662,27 @@ class HomeViewModel
 
                         Log.d(TAG, "Wave 1 fetch completed in ${System.currentTimeMillis() - fetchStart}ms")
 
-                        val subAvatarMap: Map<String, String> =
+                        val allSubscriptions =
                             runCatching {
-                                subscriptionRepository
-                                    .getAllSubscriptions()
-                                    .first()
-                                    .filter {
-                                        it.channelThumbnail.isNotEmpty() &&
-                                            !ThumbnailUrlResolver.isUnusableChannelAvatar(it.channelThumbnail)
-                                    }.associate { it.channelId to it.channelThumbnail }
-                            }.getOrElse { emptyMap() }
+                                subscriptionRepository.getAllSubscriptions().first()
+                            }.getOrElse { emptyList() }
+                        val subAvatarMap: Map<String, String> =
+                            buildMap(allSubscriptions.size) {
+                                for (sub in allSubscriptions) {
+                                    if (sub.channelThumbnail.isNotEmpty() &&
+                                        !ThumbnailUrlResolver.isUnusableChannelAvatar(sub.channelThumbnail)
+                                    ) {
+                                        put(sub.channelId, sub.channelThumbnail)
+                                    }
+                                }
+                            }
 
                         // Extract shorts from all sources for the shelf, ranked by FlowNeuro
                         val now = System.currentTimeMillis()
                         val brain = FlowNeuroEngine.getBrainSnapshot()
                         val taste = feedTasteProfile(brain, FlowNeuroEngine.getPersona(brain))
 
-                        val exclusions = feedExclusions()
+                        val exclusions = feedExclusions(subScope.hidden)
                         // Subscriptions come from the store, which is local: the network top-up runs
                         // after first paint and never holds the feed back.
                         val storedFeed =
@@ -1949,9 +1958,36 @@ class HomeViewModel
                 }
         }
 
+        @Volatile
+        private var cachedKnownVideosRef: List<Video> = emptyList()
+
+        @Volatile
+        private var cachedKnownVideoIds: Set<String> = emptySet()
+
+        @Volatile
+        private var cachedKnownShortsRef: List<Video> = emptyList()
+
+        @Volatile
+        private var cachedKnownShortIds: Set<String> = emptySet()
+
+        private fun knownVideoIdsFor(list: List<Video>): Set<String> {
+            if (list === cachedKnownVideosRef) return cachedKnownVideoIds
+            val ids = list.mapTo(HashSet(list.size)) { it.id }
+            cachedKnownVideosRef = list
+            cachedKnownVideoIds = ids
+            return ids
+        }
+
+        private fun knownShortIdsFor(list: List<Video>): Set<String> {
+            if (list === cachedKnownShortsRef) return cachedKnownShortIds
+            val ids = list.mapTo(HashSet(list.size)) { it.id }
+            cachedKnownShortsRef = list
+            cachedKnownShortIds = ids
+            return ids
+        }
+
         fun recordShelfImpressions(visibleIds: List<String>) {
-            val knownIds = _uiState.value.shorts.mapTo(HashSet()) { it.id }
-            val ids = feedImpressionIds(visibleIds, knownIds)
+            val ids = feedImpressionIds(visibleIds, knownShortIdsFor(_uiState.value.shorts))
             if (ids.isEmpty()) return
             viewModelScope.launch { FlowNeuroEngine.recordFeedImpressions(ids) }
         }
@@ -1959,8 +1995,7 @@ class HomeViewModel
         // Viewport impressions: count only items actually scrolled into view.
         fun recordImpressions(visibleKeys: List<String>) {
             if (visibleKeys.isEmpty()) return
-            val knownIds = _uiState.value.videos.mapTo(HashSet()) { it.id }
-            val ids = feedImpressionIds(visibleKeys, knownIds)
+            val ids = feedImpressionIds(visibleKeys, knownVideoIdsFor(_uiState.value.videos))
             if (ids.isEmpty()) return
             viewModelScope.launch { FlowNeuroEngine.recordFeedImpressions(ids) }
             val state = _uiState.value

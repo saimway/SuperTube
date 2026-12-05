@@ -37,7 +37,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.schabi.newpipe.extractor.stream.AudioStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
@@ -618,7 +617,7 @@ object EnhancedMusicPlayerManager {
                             },
                         )
                     } else {
-                        withTimeoutOrNull(5000) { _playerState.first { it.isPlaying } }
+                        _playerState.first { it.isPlaying }
                     }
                 }
             }
@@ -775,16 +774,23 @@ object EnhancedMusicPlayerManager {
             _queue.value = target
             clearPendingPlayNext()
             player?.let { p ->
-                if (p.mediaItemCount == target.size) {
+                val count = p.mediaItemCount
+                if (count == target.size) {
+                    val playerIds = ArrayList<String>(count)
+                    for (i in 0 until count) {
+                        playerIds.add(p.getMediaItemAt(i).mediaId)
+                    }
                     target.forEachIndexed { targetIdx, track ->
                         var fromIdx = -1
-                        for (i in targetIdx until p.mediaItemCount) {
-                            if (p.getMediaItemAt(i).mediaId == track.videoId) {
+                        for (i in targetIdx until playerIds.size) {
+                            if (playerIds[i] == track.videoId) {
                                 fromIdx = i
                                 break
                             }
                         }
                         if (fromIdx > targetIdx) {
+                            val moved = playerIds.removeAt(fromIdx)
+                            playerIds.add(targetIdx, moved)
                             p.moveMediaItem(fromIdx, targetIdx)
                         }
                     }

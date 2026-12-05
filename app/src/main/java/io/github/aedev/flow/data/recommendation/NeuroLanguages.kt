@@ -232,17 +232,28 @@ internal object NeuroLanguages {
     fun detectContentLanguage(
         text: String,
         channelName: String = "",
-    ): String? {
+    ): String? = detectTextAndContentLanguage(text, channelName).second
+
+    /**
+     * Computes both raw text language ([detectText]) and regional/marker-aware content language
+     * without scanning [text] twice.
+     */
+    internal fun detectTextAndContentLanguage(
+        text: String,
+        channelName: String = "",
+    ): Pair<String?, String?> {
+        val detectedOnText = detectText(text)
         val combined = if (channelName.isBlank()) text else "$text\n$channelName"
-        detectMixedRegionalScript(combined)?.let { return it }
-        detectText(combined)?.let { return it }
+        detectMixedRegionalScript(combined)?.let { return detectedOnText to it }
+        val detectedOnCombined = if (channelName.isBlank()) detectedOnText else detectText(combined)
+        if (detectedOnCombined != null) return detectedOnText to detectedOnCombined
 
         val foldedText = NeuroText.fold(combined).lowercase(Locale.ROOT)
-        if (BanglaChannelSignatures.any { it in foldedText }) return "bn"
-        if (IndicChannelSignatures.any { it in foldedText }) return "hi"
+        if (BanglaChannelSignatures.any { it in foldedText }) return detectedOnText to "bn"
+        if (IndicChannelSignatures.any { it in foldedText }) return detectedOnText to "hi"
 
         val words = NeuroText.words(foldedText)
-        if (words.isEmpty()) return null
+        if (words.isEmpty()) return detectedOnText to null
 
         var banglaPrimary = 0
         var banglaSecondary = 0
@@ -256,11 +267,13 @@ internal object NeuroLanguages {
                 w in SecondaryHindiLatinMarkers -> hindiSecondary++
             }
         }
-        return when {
-            banglaPrimary >= 1 || banglaSecondary >= 2 -> "bn"
-            hindiPrimary >= 1 || hindiSecondary >= 2 -> "hi"
-            else -> null
-        }
+        val content =
+            when {
+                banglaPrimary >= 1 || banglaSecondary >= 2 -> "bn"
+                hindiPrimary >= 1 || hindiSecondary >= 2 -> "hi"
+                else -> null
+            }
+        return detectedOnText to content
     }
 
     /**
@@ -268,6 +281,7 @@ internal object NeuroLanguages {
      * phrase in longer English metadata such as "(Official Music Video) | Slowed + Reverb".
      */
     private fun detectMixedRegionalScript(text: String): String? {
+        if (text.all { it.code < 0x80 }) return null
         var bengali = 0
         var devanagari = 0
         var tamil = 0

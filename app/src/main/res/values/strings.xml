@@ -4171,6 +4171,16 @@
     <string name="settings_keywords_quality">resolution, 1080p, 4k, hd, data usage</string>
     <string name="settings_keywords_codec">h264, avc, vp9, av1, hardware decoding</string>
     <string name="settings_quality_preferred_codec">Preferred codec</string>
+    <string name="settings_quality_hdr">HDR playback</string>
+    <string name="settings_quality_hdr_auto">Auto (when supported)</string>
+    <string name="settings_quality_hdr_auto_desc">Play HDR10 and HLG streams automatically on HDR displays</string>
+    <string name="settings_quality_hdr_on">Always</string>
+    <string name="settings_quality_hdr_on_desc">Allow and prefer HDR streams even if display detection reports SDR</string>
+    <string name="settings_quality_hdr_off">Off</string>
+    <string name="settings_quality_hdr_off_desc">Play SDR streams only</string>
+    <string name="settings_quality_hdr_device_supported">Display supports HDR</string>
+    <string name="settings_quality_hdr_device_unsupported">Display is SDR only</string>
+    <string name="settings_keywords_hdr">hdr, hdr10, hlg, wide color, 10-bit, bt2020</string>
     <string name="settings_section_home">Home</string>
     <string name="settings_section_subscriptions">Subscriptions</string>
     <string name="settings_section_watched">Watched videos</string>

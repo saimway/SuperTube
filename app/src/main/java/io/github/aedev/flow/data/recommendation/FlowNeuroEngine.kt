@@ -857,8 +857,10 @@ class FlowNeuroEngine internal constructor(
     /** A short-lived nudge, such as opening an interest chip: session topics only, never long-term taste. */
     suspend fun noteSessionTopics(topics: List<String>) {
         withBrainLock {
-            sessionTopicHistory += topics
-            while (sessionTopicHistory.size > SESSION_TOPIC_HISTORY_MAX) sessionTopicHistory.removeAt(0)
+            synchronized(sessionTopicHistory) {
+                sessionTopicHistory += topics
+                while (sessionTopicHistory.size > SESSION_TOPIC_HISTORY_MAX) sessionTopicHistory.removeAt(0)
+            }
         }
     }
 
@@ -906,7 +908,9 @@ class FlowNeuroEngine internal constructor(
     private fun resetSessionInternal() {
         sessionStartTime = System.currentTimeMillis()
         sessionVideoCount = 0
-        sessionTopicHistory.clear()
+        synchronized(sessionTopicHistory) {
+            sessionTopicHistory.clear()
+        }
         explicitCravingTopic = null
         explicitCravingIntensity = 0.0f
         explicitCravingExpiresAt = 0L
@@ -1483,35 +1487,36 @@ class FlowNeuroEngine internal constructor(
                     }.take(maxToProcess)
                     .toList()
 
+            val preferredKeys = pickKeys(updatedBrain)
+            var globalVector = updatedBrain.globalVector
+            val mutableChannelScores = updatedBrain.channelScores.toMutableMap()
+            val mutableAffinities = updatedBrain.topicAffinities.toMutableMap()
+            var topicEvidence = updatedBrain.topicEvidence
+
             toProcess.forEachIndexed { index, video ->
                 val videoVector = tokenizer.extractFeatures(video, idfSnapshot)
                 val indexDecay = 1.0 - (index.toDouble() / maxToProcess * 0.4)
                 val effectiveRate = historyLearningRate * indexDecay.coerceIn(0.6, 1.0)
 
-                val newGlobal =
+                globalVector =
                     NeuroVectorMath.learn(
-                        updatedBrain.globalVector,
+                        globalVector,
                         videoVector,
                         effectiveRate / NeuroVectorMath.DECAY_REFERENCE_RATE,
                         NeuroVectorMath.LONG_TERM,
                         effectiveRate,
-                        pickKeys(updatedBrain),
+                        preferredKeys,
                     )
 
-                val currentChScore = updatedBrain.channelScores[video.channelId] ?: 0.5
-                val newChScore = (currentChScore * 0.95) + (1.0 * 0.05)
-                val newChannelScores =
-                    updatedBrain.channelScores +
-                        (video.channelId to newChScore)
+                val currentChScore = mutableChannelScores[video.channelId] ?: 0.5
+                mutableChannelScores[video.channelId] = (currentChScore * 0.95) + (1.0 * 0.05)
 
-                var newAffinities = updatedBrain.topicAffinities
                 val topTopics =
                     videoVector.topics.entries
                         .sortedByDescending { it.value }
                         .take(3)
                         .map { it.key }
                 if (topTopics.size >= 2) {
-                    val mutableAffinities = newAffinities.toMutableMap()
                     for (i in topTopics.indices) {
                         for (j in i + 1 until topTopics.size) {
                             val key = NeuroScoring.makeAffinityKey(topTopics[i], topTopics[j])
@@ -1521,12 +1526,11 @@ class FlowNeuroEngine internal constructor(
                                     .coerceAtMost(NeuroScoring.AFFINITY_MAX)
                         }
                     }
-                    newAffinities = mutableAffinities
                 }
 
-                val newTopicEvidence =
+                topicEvidence =
                     updateTopicEvidence(
-                        updatedBrain.topicEvidence,
+                        topicEvidence,
                         videoVector,
                         video,
                         signalScore = 0.25,
@@ -1535,15 +1539,15 @@ class FlowNeuroEngine internal constructor(
                     )
 
                 countDocument(video.id) { tokenizer.documentTerms(video, videoVector) }
-
-                updatedBrain =
-                    updatedBrain.copy(
-                        globalVector = newGlobal,
-                        channelScores = newChannelScores,
-                        topicAffinities = newAffinities,
-                        topicEvidence = newTopicEvidence,
-                    )
             }
+
+            updatedBrain =
+                updatedBrain.copy(
+                    globalVector = globalVector,
+                    channelScores = mutableChannelScores,
+                    topicAffinities = mutableAffinities,
+                    topicEvidence = topicEvidence,
+                )
 
             toProcess.forEach { video ->
                 NeuroScoring.recordVideoChannel(video.id, video.channelId)
@@ -1555,7 +1559,7 @@ class FlowNeuroEngine internal constructor(
                     totalInteractions =
                         updatedBrain.totalInteractions +
                             toProcess.size.coerceAtMost(HISTORY_BOOTSTRAP_MAX_INTERACTIONS),
-                    idfWordFrequency = idfWordFrequency.toMap(),
+                    idfWordFrequency = if (idfUpdated) idfWordFrequency.toMap() else currentUserBrain.idfWordFrequency,
                     idfTotalDocuments = idfTotalDocuments,
                     watchHistoryMap = watchHistory.mapValues { it.value.percentWatched },
                     hasCompletedOnboarding = true,
@@ -2277,7 +2281,7 @@ class FlowNeuroEngine internal constructor(
             withBrainLock {
                 brain = currentUserBrain
                 idfSnapshot = takeIdfSnapshot()
-                sessionTopics = sessionTopicHistory.toList()
+                sessionTopics = synchronized(sessionTopicHistory) { sessionTopicHistory.toList() }
                 impressionSnapshot = impressionCache.toMap()
                 watchHistorySnapshot = watchHistory.toMap()
                 recentInteractionsSnapshot = recentInteractions.toList()
@@ -2625,9 +2629,11 @@ class FlowNeuroEngine internal constructor(
 
             if (primaryTopic != null && lastDwelledShortId != short.id) {
                 lastDwelledShortId = short.id
-                sessionTopicHistory.add(primaryTopic)
-                while (sessionTopicHistory.size > SESSION_TOPIC_HISTORY_MAX) {
-                    sessionTopicHistory.removeAt(0)
+                synchronized(sessionTopicHistory) {
+                    sessionTopicHistory.add(primaryTopic)
+                    while (sessionTopicHistory.size > SESSION_TOPIC_HISTORY_MAX) {
+                        sessionTopicHistory.removeAt(0)
+                    }
                 }
             }
 
@@ -2949,6 +2955,9 @@ class FlowNeuroEngine internal constructor(
             var newTagAffinities = currentUserBrain.tagAffinities
             if (learningRate > 0 && video.tags.isNotEmpty()) {
                 contentStore.put(video.id, videoVector.topics)
+                synchronized(featureCache) {
+                    featureCache.keys.removeAll { it == video.id || it.startsWith("${video.id}|") }
+                }
 
                 val tagTokens =
                     video.tags
@@ -3009,11 +3018,15 @@ class FlowNeuroEngine internal constructor(
                 }
 
             // 6. Update IDF counters on interaction
-            if (learningRate > 0 && countDocument(video.id) { tokenizer.documentTerms(video, videoVector) }) {
+            val idfUpdated =
+                learningRate > 0 && countDocument(video.id) { tokenizer.documentTerms(video, videoVector) }
+            if (idfUpdated) {
                 compactIdfIfNeeded()
 
                 if (idfTotalDocuments % 100 == 0) {
-                    featureCache.clear()
+                    synchronized(featureCache) {
+                        featureCache.clear()
+                    }
                 }
             }
 
@@ -3034,9 +3047,11 @@ class FlowNeuroEngine internal constructor(
                     .maxByOrNull { it.value }
                     ?.key
             if (primaryTopic != null) {
-                sessionTopicHistory.add(primaryTopic)
-                while (sessionTopicHistory.size > SESSION_TOPIC_HISTORY_MAX) {
-                    sessionTopicHistory.removeAt(0)
+                synchronized(sessionTopicHistory) {
+                    sessionTopicHistory.add(primaryTopic)
+                    while (sessionTopicHistory.size > SESSION_TOPIC_HISTORY_MAX) {
+                        sessionTopicHistory.removeAt(0)
+                    }
                 }
             }
             sessionVideoCount++
@@ -3139,12 +3154,13 @@ class FlowNeuroEngine internal constructor(
                     .lineSequence()
                     .firstOrNull { it.isNotBlank() }
                     .orEmpty()
-            val detectedContentLang =
-                NeuroLanguages.detectContentLanguage("${video.title}\n$firstLine", video.channelName)
+            val contentSnippet = "${video.title}\n$firstLine"
+            val (detectedTextLang, detectedContentLang) =
+                NeuroLanguages.detectTextAndContentLanguage(contentSnippet, video.channelName)
             val profile = currentUserBrain.languageProfile ?: tokenizer.languageProfile
             val language =
                 if (learningRate > 0 && interactionType == InteractionType.WATCHED) {
-                    NeuroLanguages.vote(profile, currentUserBrain.languageVotes, NeuroLanguages.detectText("${video.title}\n$firstLine"))
+                    NeuroLanguages.vote(profile, currentUserBrain.languageVotes, detectedTextLang)
                 } else {
                     profile to currentUserBrain.languageVotes
                 }
@@ -3200,7 +3216,7 @@ class FlowNeuroEngine internal constructor(
                     consecutiveSkips = newSkips,
                     lastPersona = rawPersona.name,
                     personaStability = newStability,
-                    idfWordFrequency = idfWordFrequency.toMap(),
+                    idfWordFrequency = if (idfUpdated) idfWordFrequency.toMap() else currentUserBrain.idfWordFrequency,
                     idfTotalDocuments = idfTotalDocuments,
                     watchHistoryMap = watchHistoryMap,
                     categoryAffinity =
@@ -3346,7 +3362,8 @@ class FlowNeuroEngine internal constructor(
         idfSnapshot: IdfSnapshot,
         channelProfile: Map<String, Double>? = null,
     ): ContentVector {
-        val cacheKey = video.id
+        val profileSize = channelProfile?.size ?: 0
+        val cacheKey = "${video.id}|$profileSize"
         val hasTags = video.tags.isNotEmpty()
         if (!hasTags) {
             synchronized(featureCache) {

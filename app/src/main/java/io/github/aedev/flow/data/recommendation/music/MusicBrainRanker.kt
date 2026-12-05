@@ -6,6 +6,7 @@
 
 package io.github.aedev.flow.data.recommendation.music
 
+import java.time.ZoneId
 import kotlin.math.ln
 import kotlin.math.pow
 
@@ -347,6 +348,7 @@ internal object MusicBrainRanker {
         leadCooldownArtists: Set<String> = emptySet(),
         leadCooldownSlots: Int = 0,
     ): List<Int> {
+        val identityKeys = Array(inputs.size) { inputs[it].identityKeys() }
         val remaining = ArrayDeque(order)
         val result = ArrayList<Int>(order.size)
         var lastArtistKeys: Set<String> =
@@ -369,19 +371,19 @@ internal object MusicBrainRanker {
             if (avoidLead || avoidLast) {
                 val bestAlt =
                     remaining.indexOfFirst { idx ->
-                        val keys = inputs[idx].identityKeys()
+                        val keys = identityKeys[idx]
                         (!avoidLast || !overlaps(keys, lastArtistKeys)) &&
                             (!avoidLead || !overlaps(keys, leadCooldownArtists))
                     }
                 if (bestAlt >= 0) {
                     pos = bestAlt
                 } else if (avoidLast) {
-                    val lastAlt = remaining.indexOfFirst { !overlaps(inputs[it].identityKeys(), lastArtistKeys) }
+                    val lastAlt = remaining.indexOfFirst { !overlaps(identityKeys[it], lastArtistKeys) }
                     if (lastAlt >= 0) pos = lastAlt
                 }
             }
             val idx = remaining.removeAt(pos)
-            val keys = inputs[idx].identityKeys()
+            val keys = identityKeys[idx]
             if (overlaps(keys, lastArtistKeys)) {
                 run += 1
             } else {
@@ -472,7 +474,8 @@ internal object MusicBrainRanker {
         nowMs: Long,
         limit: Int,
     ): List<String> {
-        val bucket = MusicTimeBucket.fromTimestamp(nowMs)
+        val zone = ZoneId.systemDefault()
+        val bucket = MusicTimeBucket.fromTimestamp(nowMs, zone)
         return brain.trackPlays.entries
             .asSequence()
             .filter { (trackId, _) ->
@@ -480,11 +483,13 @@ internal object MusicBrainRanker {
                 meta == null ||
                     (!brain.isArtistBlocked(meta.artistKey) && !isInDislikeCooldown(brain, meta.artistKey, nowMs))
             }.map { (trackId, stamps) ->
-                Triple(trackId, stamps.count { MusicTimeBucket.fromTimestamp(it) == bucket }, stamps)
+                Triple(trackId, stamps.count { MusicTimeBucket.fromTimestamp(it, zone) == bucket }, stamps)
             }.filter { it.second >= MusicBrainParams.TIME_BUCKET_MIN_PLAYS }
-            .sortedWith(
-                compareByDescending<Triple<String, Int, List<Long>>> { it.second }
-                    .thenByDescending { baseLevelActivation(brain, it.first, nowMs) },
+            .map { (trackId, inBucketCount, _) ->
+                Triple(trackId, inBucketCount, baseLevelActivation(brain, trackId, nowMs))
+            }.sortedWith(
+                compareByDescending<Triple<String, Int, Double>> { it.second }
+                    .thenByDescending { it.third },
             ).take(limit)
             .map { it.first }
             .toList()

@@ -104,6 +104,7 @@ internal fun VideoStageControls(
                             playerState.effectiveQuality,
                         ),
                 ),
+            isHdr = playerState.currentIsHdr,
             videoTitle = video.title,
             channelName = video.channelName,
             playbackSpeed = playerState.playbackSpeed,

@@ -19,7 +19,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,10 +43,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.ui.PlayerView
+import io.github.aedev.flow.data.local.HdrMode
+import io.github.aedev.flow.data.local.PlayerPreferences
 import io.github.aedev.flow.data.model.Video
 import io.github.aedev.flow.player.EnhancedPlayerManager
 import io.github.aedev.flow.player.PictureInPictureHelper
 import io.github.aedev.flow.player.PipBounds
+import io.github.aedev.flow.player.hdr.HdrCapability
+import io.github.aedev.flow.player.surface.VideoSurfacePolicy
 import io.github.aedev.flow.player.toDisplayAspectRatioOrNull
 import io.github.aedev.flow.ui.components.shared.clipToCornerRadius
 import io.github.aedev.flow.ui.components.shared.flowPlayerViewLayout
@@ -77,11 +83,15 @@ fun VideoPlayerSurface(
             onVideoAspectRatioChanged?.invoke(ratio)
         }
     val cornerRadiusPx = with(density) { cornerRadiusDp.dp.toPx() }
+    val playerPreferences = remember(context) { PlayerPreferences(context) }
+    val hdrMode by playerPreferences.hdrMode.collectAsState(initial = HdrMode.AUTO)
+    val hdrEnabled = remember(context, hdrMode) { HdrCapability.isHdrEnabled(context, hdrMode) }
+    val useSurfaceView = VideoSurfacePolicy.usesSurfaceView(Build.VERSION.SDK_INT, hdrEnabled)
 
     val playerView =
-        remember {
-            Log.d("EnhancedVideoPlayer", "Creating shared PlayerView (sdk=${Build.VERSION.SDK_INT})")
-            (LayoutInflater.from(context).inflate(flowPlayerViewLayout(), null) as PlayerView).apply {
+        remember(useSurfaceView) {
+            Log.d("EnhancedVideoPlayer", "Creating shared PlayerView (sdk=${Build.VERSION.SDK_INT}, surfaceView=$useSurfaceView)")
+            (LayoutInflater.from(context).inflate(flowPlayerViewLayout(hdrEnabled), null) as PlayerView).apply {
                 layoutParams =
                     FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -192,9 +202,10 @@ fun VideoPlayerSurface(
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = ambientAppear.value },
             )
         }
-        AndroidView(
-            factory = { playerView },
-            update = { view ->
+        key(playerView) {
+            AndroidView(
+                factory = { playerView },
+                update = { view ->
                 @Suppress("UNUSED_VARIABLE")
                 val restoreTrigger = currentSurfaceRestoreTrigger
                 val manager = EnhancedPlayerManager.getInstance()
@@ -275,6 +286,7 @@ fun VideoPlayerSurface(
             },
             modifier = Modifier.fillMaxSize().then(rememberPipSourceHintModifier(context as? Activity)),
         )
+        }
     }
 }
 

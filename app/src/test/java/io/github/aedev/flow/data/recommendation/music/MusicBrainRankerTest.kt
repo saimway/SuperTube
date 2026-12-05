@@ -328,4 +328,14 @@ class MusicBrainRankerTest {
         assertThat(topThreeIds).containsAtLeast("o1", "o2")
         assertThat(topThreeIds.count { it.startsWith("f") }).isEqualTo(1)
     }
+
+    @Test
+    fun `time bucket uses java time zone accurately for weekday morning and weekend night`() {
+        val zone = java.time.ZoneId.of("UTC")
+        val mondayMorning = java.time.ZonedDateTime.of(2026, 12, 7, 9, 30, 0, 0, zone).toInstant().toEpochMilli()
+        val sundayLateNight = java.time.ZonedDateTime.of(2026, 12, 6, 2, 15, 0, 0, zone).toInstant().toEpochMilli()
+
+        assertThat(MusicTimeBucket.fromTimestamp(mondayMorning, zone)).isEqualTo(MusicTimeBucket.WEEKDAY_MORNING)
+        assertThat(MusicTimeBucket.fromTimestamp(sundayLateNight, zone)).isEqualTo(MusicTimeBucket.WEEKEND_NIGHT)
+    }
 }

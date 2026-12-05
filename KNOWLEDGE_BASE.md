@@ -11,7 +11,7 @@
 * **Project:** SuperTube (formerly Flow) — An Android video & music player with Netflix-style movies, YouTube client, local media, lyrics, sync, and recommendation engine.
 * **Flavors:** `github` (in-app updater enabled) and `foss` (no updater).
 * **Package Name / Application ID:** `io.github.aedev.flow` / `com.supertube`
-* **Current Version:** `3.9` (`versionCode = 29`, `versionName = "3.9"`)
+* **Current Version:** `4.0` (`versionCode = 30`, `versionName = "4.0"`)
 * **Repository:** `saimway/SuperTube` (`origin/main`)
 
 ### ⚠️ Critical Hardware Constraint: ZERO LOCAL GRADLE BUILDS

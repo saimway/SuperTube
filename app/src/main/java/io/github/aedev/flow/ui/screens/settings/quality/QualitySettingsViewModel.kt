@@ -1,6 +1,7 @@
 package io.github.aedev.flow.ui.screens.settings.quality
 
 import dagger.hilt.android.lifecycle.HiltViewModel
+import io.github.aedev.flow.data.local.HdrMode
 import io.github.aedev.flow.data.local.MusicAudioQuality
 import io.github.aedev.flow.data.local.PlayerPreferences
 import io.github.aedev.flow.data.local.ThumbnailQuality
@@ -24,6 +25,7 @@ class QualitySettingsViewModel
         val thumbnailsMobile = preferences.thumbnailQualityCellular.asState(ThumbnailQuality.HIGH)
         val codec = preferences.defaultVideoCodec.asState(VideoCodec.H264)
         val fallbackCodec = preferences.fallbackVideoCodec.asState(VideoCodec.AUTO)
+        val hdrMode = preferences.hdrMode.asState(HdrMode.AUTO)
 
         fun setVideoWifi(value: VideoQuality) = write { preferences.setDefaultQualityWifi(value) }
 
@@ -47,4 +49,6 @@ class QualitySettingsViewModel
             }
 
         fun setFallbackCodec(value: VideoCodec) = write { preferences.setFallbackVideoCodec(value) }
+
+        fun setHdrMode(value: HdrMode) = write { preferences.setHdrMode(value) }
     }

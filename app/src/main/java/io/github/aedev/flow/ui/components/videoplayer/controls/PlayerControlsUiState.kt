@@ -19,6 +19,7 @@ internal data class PlayerControlsUiState(
     val isBuffering: Boolean = false,
     val duration: Long = 0L,
     val qualityLabel: String? = null,
+    val isHdr: Boolean = false,
     val videoTitle: String? = null,
     val channelName: String? = null,
     val playbackSpeed: Float = 1.0f,
