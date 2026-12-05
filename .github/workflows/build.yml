@@ -41,6 +41,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Cache Robolectric artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-m2-robolectric-sdk34-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-m2-robolectric-
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
@@ -64,10 +72,13 @@ jobs:
           log_file=$(mktemp)
           trap 'rm -f "$log_file"' EXIT
           for attempt in 1 2 3; do
-            if ./gradlew :app:testGithubDebugUnitTest --build-cache --stacktrace 2>&1 | tee "$log_file"; then
+            if ./gradlew :app:testGithubDebugUnitTest \
+              -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2 \
+              -Drobolectric.dependency.repo.id=maven-central-google-mirror \
+              --build-cache --stacktrace 2>&1 | tee "$log_file"; then
               exit 0
             fi
-            if [ "$attempt" -lt 3 ] && grep -qiE 'status code 429|Too Many Requests|Could not (HEAD|GET|resolve)|Connection reset|timed out|Daemon disappeared' "$log_file"; then
+            if [ "$attempt" -lt 3 ] && grep -qiE 'status code 429|Too Many Requests|Could not (HEAD|GET|resolve)|Connection reset|timed out|Daemon disappeared|MavenArtifactFetcher|HttpURLConnection\.java' "$log_file"; then
               delay=$((attempt * 20))
               echo "::warning::Unit tests hit transient error on attempt ${attempt}; stopping daemons and retrying in ${delay}s..."
               ./gradlew --stop || true
