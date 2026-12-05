@@ -36,8 +36,8 @@ internal object NeuroSearchLearning {
     private val UtilityTriggerTokens =
         setOf(
             "4k", "8k", "2k", "1080p", "2160p", "60fps", "120fps", "240fps", "hdr", "hdr10",
-            "uhd", "test", "testing", "wifi", "speed", "bandwidth", "latency", "ping", "oled",
-            "amoled", "benchmark", "bitrate", "buffering",
+            "uhd", "test", "testing", "check", "checker", "wifi", "speed", "bandwidth", "latency",
+            "ping", "oled", "amoled", "benchmark", "bitrate", "buffering",
         )
 
     /** Hardware/connection/resolution test searches (e.g. "4k video", "wifi speed test") should never steer taste. */

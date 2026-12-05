@@ -36,6 +36,7 @@ shared_prefs	flow_language_prefs	main:utils/AppLanguageManager.kt	DEVICE	-	App l
 shared_prefs	flow_storage_prefs	main:ui/components/shared/DownloadLauncher.kt	DEVICE	-	Storage permission prompt.
 shared_prefs	flow_crash_prefs	main:utils/FlowCrashHandler.kt	DEVICE	-	Crash reports.
 shared_prefs	music_home_cache_prefs	main:data/recommendation/MusicRecommendationAlgorithm.kt	CACHE	-	Freshness of the music home rows, which sit in each profile's database; suffixed per profile.
+shared_prefs	supertube_movie_playback	main:data/movie/MoviePlaybackManager.kt	DEVICE	-	Movie and TV playback resume positions and last watched state.
 shared_prefs	flow_file_tombstones	main:data/video/VideoDownloadManager.kt	DEVICE	-	Deleted download paths.
 room_database	flow_database	main:data/local/AppDatabase.kt	PROFILE	library	Default's database; also the device database for the download tables. Other profiles open their own file of the same class.
 room_database	linked_devices	main:sync2/data/LinkedDatabaseModule.kt	DEVICE	-	Linked-devices group, roster and read positions; the group belongs to the device. Never backed up.

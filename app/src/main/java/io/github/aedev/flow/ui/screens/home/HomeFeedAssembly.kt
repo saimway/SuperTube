@@ -289,14 +289,13 @@ internal fun assembleHomeFeed(
     finalMix += sourceMix.videos
 
     // If fresh candidates didn't fully fill the feed target, backfill from available items up to targetSize
+    // while still respecting usedVideoIds (which holds already-selected and deep-excluded onScreenIds).
     if (finalMix.size < targetSize) {
         val allAvailable = (lanes.bestDiscovery + lanes.bestRelated + lanes.bestSubs + lanes.bestMemory)
-        val existingInMix = finalMix.mapTo(HashSet()) { it.id }
         for (video in allAvailable) {
             if (finalMix.size >= targetSize) break
-            if (existingInMix.add(video.id)) {
+            if (usedVideoIds.add(video.id)) {
                 finalMix.add(video)
-                usedVideoIds.add(video.id)
             }
         }
     }

@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -336,15 +337,23 @@ class ShortsViewModel
         private fun prefetchPlaybackStreams(videoIds: List<String>) {
             if (videoIds.isEmpty()) return
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
-                val targetHeight =
-                    shortsTargetHeight(
-                        isWifi = isOnWifi(context),
-                        wifiQuality = playerPreferences.shortsQualityWifi.first(),
-                        cellularQuality = playerPreferences.shortsQualityCellular.first(),
-                    )
-                val preferredLang = playerPreferences.preferredAudioLanguage.first()
-                videoIds.forEach { id ->
-                    launch { runCatching { getPlaybackStreams(id, targetHeight, preferredLang) } }
+                try {
+                    val wifiQuality = playerPreferences.shortsQualityWifi.firstOrNull() ?: return@launch
+                    val cellularQuality = playerPreferences.shortsQualityCellular.firstOrNull() ?: return@launch
+                    val targetHeight =
+                        shortsTargetHeight(
+                            isWifi = isOnWifi(context),
+                            wifiQuality = wifiQuality,
+                            cellularQuality = cellularQuality,
+                        )
+                    val preferredLang = playerPreferences.preferredAudioLanguage.firstOrNull() ?: "original"
+                    videoIds.forEach { id ->
+                        launch { runCatching { getPlaybackStreams(id, targetHeight, preferredLang) } }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Skipping shorts stream prefetch", e)
                 }
             }
         }

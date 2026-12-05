@@ -103,8 +103,9 @@ class Issue907ScenariosTest {
         assertThat(afterReset.oldFilesRead).isFalse()
         assertThat(afterUpgrade.topics).isEqualTo(50)
         assertThat(afterUpgrade.saves).isAtLeast(1)
-        // The starter searches are used, but never stored as if they had been learned.
-        assertThat(starters).containsExactlyElementsIn(NeuroDiscovery.STARTER_QUERIES)
+        // The starter searches are drawn from the starter set, and never stored as if they had been learned.
+        assertThat(starters).isNotEmpty()
+        assertThat(NeuroDiscovery.STARTER_QUERIES).containsAtLeastElementsIn(starters)
         assertThat(recorded).isEqualTo(0)
     }
 

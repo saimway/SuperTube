@@ -4,8 +4,9 @@ import android.content.Context
 import com.google.common.truth.Truth.assertThat
 import io.github.aedev.flow.data.engagement.FeedInvalidationBus
 import io.github.aedev.flow.data.engagement.VideoEngagementUseCase
-import io.github.aedev.flow.data.local.PlaylistRepository
 import io.github.aedev.flow.data.local.PlayerPreferences
+import io.github.aedev.flow.data.local.PlaylistRepository
+import io.github.aedev.flow.data.local.VideoQuality
 import io.github.aedev.flow.data.model.ShortVideo
 import io.github.aedev.flow.data.recommendation.BlockedChannelNames
 import io.github.aedev.flow.data.repository.YouTubeRepository
@@ -19,8 +20,10 @@ import io.github.aedev.flow.data.shorts.queue.ShortsQueueLoaderFactory
 import io.github.aedev.flow.data.shorts.queue.ShortsQueuePage
 import io.github.aedev.flow.data.shorts.queue.ShortsQueueSource
 import io.github.aedev.flow.data.stats.VideoStatsRecorder
+import io.github.aedev.flow.utils.PerformanceDispatcher
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -58,7 +61,14 @@ class ShortsViewModelFeedInvalidationTest {
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
+        mockkObject(PerformanceDispatcher)
+        every { PerformanceDispatcher.networkIO } returns testDispatcher
+        every { PerformanceDispatcher.diskIO } returns testDispatcher
         every { playlistRepository.getSavedShortsFlow() } returns flowOf(emptyList())
+        every { playerPreferences.shortsQualityWifi } returns flowOf(VideoQuality.Q_720P)
+        every { playerPreferences.shortsQualityCellular } returns flowOf(VideoQuality.Q_480P)
+        every { playerPreferences.preferredAudioLanguage } returns flowOf("original")
+        every { playerPreferences.originalTitles } returns flowOf(false)
     }
 
     @After

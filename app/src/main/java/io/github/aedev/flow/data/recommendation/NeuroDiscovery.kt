@@ -637,7 +637,7 @@ internal class NeuroDiscovery(
                 .take(3)
                 .forEach { (topic, weight) ->
                     val name = NeuroScoring.stripDomainTag(topic)
-                    if (!blocked.any { name.lowercase().contains(it) } &&
+                    if (!isBlockedTopicTerm(name, blocked) &&
                         !NeuroScoring.hasActiveTopicRejection(name, brain.rejectionPatterns, now)
                     ) {
                         queries.add(
@@ -657,7 +657,7 @@ internal class NeuroDiscovery(
         val filtered =
             queries
                 .filter { q ->
-                    !blocked.any { b -> q.query.lowercase().contains(b) } &&
+                    !isBlockedTopicTerm(q.query, blocked) &&
                         !NeuroScoring.hasActiveTopicRejection(q.query, brain.rejectionPatterns, now)
                 }.mapNotNull { q ->
                     val allowYear = q.strategy == QueryStrategy.TRENDING
@@ -673,7 +673,7 @@ internal class NeuroDiscovery(
             val naturalQuery = buildNaturalQuery(cleanTopic, brain)
             val sanitized = sanitizeQuery(NeuroDisplayForms.searchText(brain.displayForms, naturalQuery))
             if (sanitized != null &&
-                !blocked.any { sanitized.lowercase().contains(it) } &&
+                !isBlockedTopicTerm(sanitized, blocked) &&
                 !NeuroScoring.hasActiveTopicRejection(cleanTopic, brain.rejectionPatterns, now)
             ) {
                 val cravingQuery =
@@ -1212,17 +1212,26 @@ internal class NeuroDiscovery(
     // STRATEGY 9: PREFERRED TOPIC ANCHORS
     // ═══════════════════════════════════════════════
 
-    private fun isBlockedTopicTerm(
+    internal fun isBlockedTopicTerm(
         topic: String,
         blockedTopics: Set<String>,
     ): Boolean {
         if (blockedTopics.isEmpty()) return false
         val stripped = NeuroScoring.stripDomainTag(topic).lowercase()
         val lemma = tokenizer.keyOf(stripped)
-        val parts = lemma.split(' ')
+        val lemmaWords = lemma.split(' ').filter { it.isNotEmpty() }
+        val tokenWords = NeuroText.words(stripped).map { tokenizer.keyOf(it) }.filter { it.isNotEmpty() }
+        val joinedWords = if (tokenWords.isEmpty()) lemma else tokenWords.joinToString(" ")
         return blockedTopics.any { rawBlocked ->
             val b = tokenizer.keyOf(rawBlocked.lowercase())
-            b.isNotEmpty() && (lemma == b || parts.contains(b) || (b.contains(' ') && lemma.contains(b)))
+            if (b.isEmpty()) {
+                false
+            } else if (' ' in b) {
+                val boundary = Regex("(?:^| )${Regex.escape(b)}(?:$| )")
+                boundary.containsMatchIn(lemma) || boundary.containsMatchIn(joinedWords)
+            } else {
+                lemma == b || b in lemmaWords || b in tokenWords
+            }
         }
     }
 

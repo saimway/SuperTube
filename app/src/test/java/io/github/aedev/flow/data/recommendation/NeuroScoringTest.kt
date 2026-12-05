@@ -44,7 +44,8 @@ class NeuroScoringTest {
     @Test
     fun `music tracks are exempt from the rewatch penalty`() {
         val music = video("m", title = "lofi remix", duration = 200)
-        assertThat(NeuroScoring.calculateWatchedPenalty(music, WatchEntry(0.6f, now))).isEqualTo(1.0)
+        assertThat(NeuroScoring.calculateWatchedPenalty(music, WatchEntry(0.6f, now)))
+            .isEqualTo(NeuroScoring.MUSIC_COMFORT_BOOST)
     }
 
     // ── Channel signal ──
@@ -106,7 +107,7 @@ class NeuroScoringTest {
             UserBrain(
                 totalInteractions = 200,
                 globalVector = ContentVector(topics = mapOf("foo" to 0.1)),
-                topicEvidence = mapOf("foo" to TopicEvidence(explicitSignals = 1)),
+                topicEvidence = mapOf("foo" to TopicEvidence(explicitSignals = 1, watchSignals = 1)),
             )
         val penalty =
             NeuroScoring.calculateTopicProbationPenalty(

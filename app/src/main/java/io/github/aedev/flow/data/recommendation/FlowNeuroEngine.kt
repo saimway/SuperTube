@@ -1826,11 +1826,7 @@ class FlowNeuroEngine internal constructor(
                     if (discoveryQueries.isNotEmpty()) {
                         discoveryQueries
                             .map { it.query }
-                            .filter { query ->
-                                !blocked.any { blockedTerm ->
-                                    query.lowercase().contains(blockedTerm)
-                                }
-                            }
+                            .filterNot { query -> discovery.isBlockedTopicTerm(query, blocked) }
                     } else {
                         val preferred = brain.preferredTopics.toList()
                         if (preferred.isNotEmpty()) {

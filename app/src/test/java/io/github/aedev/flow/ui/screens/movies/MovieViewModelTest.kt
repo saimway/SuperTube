@@ -59,6 +59,7 @@ class MovieViewModelTest {
         coEvery { repository.getMoviesByGenre(any(), any(), any()) } returns Result.success(listOf(dummyMovie))
         coEvery { repository.getMovieDetails(any(), any()) } returns Result.success(dummyDetail)
         coEvery { repository.searchMovies(any(), any()) } returns Result.success(listOf(dummyMovie))
+        coEvery { repository.searchTvShows(any(), any()) } returns Result.success(emptyList())
     }
 
     @After
@@ -187,6 +188,7 @@ class MovieViewModelTest {
     @Test
     fun `search query debounces and updates search state`() = runTest {
         val viewModel = createViewModel()
+        testScheduler.runCurrent()
 
         viewModel.onSearchQueryChanged("Matrix")
         advanceTimeBy(400L)

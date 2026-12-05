@@ -79,6 +79,7 @@ class BackupRulesTest {
             "animated_artwork",
             "flow_file_tombstones",
             "music_home_cache_prefs",
+            "supertube_movie_playback",
         )
 
     private fun includes(

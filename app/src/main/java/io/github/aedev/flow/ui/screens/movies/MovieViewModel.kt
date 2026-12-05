@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import javax.inject.Inject
 
 sealed interface MoviesUiState {
@@ -420,21 +421,27 @@ class MovieViewModel @Inject constructor(
         _searchState.value = _searchState.value.copy(isSearching = true, error = null)
 
         searchJob = viewModelScope.launch {
-            val movieDeferred = async { repository.searchMovies(query, page) }
-            val tvDeferred = async { repository.searchTvShows(query, page) }
+            val (movieResult, tvResult) =
+                supervisorScope {
+                    val movieDeferred = async { repository.searchMovies(query, page) }
+                    val tvDeferred = async { repository.searchTvShows(query, page) }
 
-            val movieResult = try {
-                movieDeferred.await()
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                Result.failure(e)
-            }
-            val tvResult = try {
-                tvDeferred.await()
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                Result.failure(e)
-            }
+                    val movies =
+                        try {
+                            movieDeferred.await()
+                        } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            Result.failure(e)
+                        }
+                    val tv =
+                        try {
+                            tvDeferred.await()
+                        } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            Result.failure(e)
+                        }
+                    movies to tv
+                }
 
             val newMovies = movieResult.getOrNull() ?: emptyList()
             val newTvShows = tvResult.getOrNull() ?: emptyList()
