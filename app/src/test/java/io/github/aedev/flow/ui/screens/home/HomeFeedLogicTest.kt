@@ -704,7 +704,7 @@ class HomeFeedLogicTest {
         val quotas = homeFeedQuotas(40, subCount = 0, totalInteractions = 200, sessionIntent = fatiguedIntent)
 
         assertThat(quotas[FeedSource.SUBS]).isEqualTo(0)
-        assertThat(quotas[FeedSource.DISCOVERY]).isGreaterThanOrEqualTo(18)
+        assertThat(quotas[FeedSource.DISCOVERY]).isAtLeast(18)
         assertThat(quotas.values.sum()).isEqualTo(40)
     }
 }

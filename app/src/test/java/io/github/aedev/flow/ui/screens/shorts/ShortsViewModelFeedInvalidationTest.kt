@@ -5,7 +5,7 @@ import com.google.common.truth.Truth.assertThat
 import io.github.aedev.flow.data.engagement.FeedInvalidationBus
 import io.github.aedev.flow.data.engagement.VideoEngagementUseCase
 import io.github.aedev.flow.data.local.PlaylistRepository
-import io.github.aedev.flow.data.local.prefs.PlayerPreferences
+import io.github.aedev.flow.data.local.PlayerPreferences
 import io.github.aedev.flow.data.model.ShortVideo
 import io.github.aedev.flow.data.recommendation.BlockedChannelNames
 import io.github.aedev.flow.data.repository.YouTubeRepository
@@ -19,7 +19,6 @@ import io.github.aedev.flow.data.shorts.queue.ShortsQueueLoaderFactory
 import io.github.aedev.flow.data.shorts.queue.ShortsQueuePage
 import io.github.aedev.flow.data.shorts.queue.ShortsQueueSource
 import io.github.aedev.flow.data.stats.VideoStatsRecorder
-import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
@@ -68,6 +67,15 @@ class ShortsViewModelFeedInvalidationTest {
         unmockkAll()
     }
 
+    private fun exhaustedLoader(vararg items: ShortVideo): ShortsQueueLoader =
+        object : ShortsQueueLoader {
+            override suspend fun initial(): ShortsQueuePage =
+                ShortsQueuePage(items = items.toList(), exhausted = true)
+
+            override suspend fun more(cursor: String?): ShortsQueuePage =
+                ShortsQueuePage(items = emptyList(), exhausted = true)
+        }
+
     private fun createViewModel(): ShortsViewModel =
         ShortsViewModel(
             context = context,
@@ -88,11 +96,7 @@ class ShortsViewModelFeedInvalidationTest {
     fun `FeedInvalidationBus NotInterested event removes video from active shorts queue`() =
         runTest(testDispatcher) {
             // Arrange
-            val queueLoader = mockk<ShortsQueueLoader> {
-                coEvery { initial() } returns ShortsQueuePage(items = listOf(short1, short2, short3), exhausted = true)
-                coEvery { more(any()) } returns ShortsQueuePage(items = emptyList(), exhausted = true)
-            }
-            val controller = ShortsQueueController(primary = queueLoader)
+            val controller = ShortsQueueController(primary = exhaustedLoader(short1, short2, short3))
             every { queueFactory.resolve(any()) } returns ShortsQueueSource.Feed
             every { queueFactory.create(any()) } returns controller
 
@@ -118,12 +122,15 @@ class ShortsViewModelFeedInvalidationTest {
     fun `FeedInvalidationBus ChannelBlocked event drops all videos from blocked channel`() =
         runTest(testDispatcher) {
             // Arrange
-            val shortB2 = ShortVideo(id = "short_2b", thumbnailUrl = "", title = "Short 2B", channelId = "channel_B", channelName = "Channel B")
-            val queueLoader = mockk<ShortsQueueLoader> {
-                coEvery { initial() } returns ShortsQueuePage(items = listOf(short1, short2, shortB2, short3), exhausted = true)
-                coEvery { more(any()) } returns ShortsQueuePage(items = emptyList(), exhausted = true)
-            }
-            val controller = ShortsQueueController(primary = queueLoader)
+            val shortB2 =
+                ShortVideo(
+                    id = "short_2b",
+                    thumbnailUrl = "",
+                    title = "Short 2B",
+                    channelId = "channel_B",
+                    channelName = "Channel B",
+                )
+            val controller = ShortsQueueController(primary = exhaustedLoader(short1, short2, shortB2, short3))
             every { queueFactory.resolve(any()) } returns ShortsQueueSource.Feed
             every { queueFactory.create(any()) } returns controller
 

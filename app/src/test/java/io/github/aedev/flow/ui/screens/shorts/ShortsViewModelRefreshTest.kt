@@ -4,7 +4,7 @@ import android.content.Context
 import com.google.common.truth.Truth.assertThat
 import io.github.aedev.flow.data.engagement.VideoEngagementUseCase
 import io.github.aedev.flow.data.local.PlaylistRepository
-import io.github.aedev.flow.data.local.prefs.PlayerPreferences
+import io.github.aedev.flow.data.local.PlayerPreferences
 import io.github.aedev.flow.data.model.ShortVideo
 import io.github.aedev.flow.data.recommendation.BlockedChannelNames
 import io.github.aedev.flow.data.repository.YouTubeRepository
@@ -18,7 +18,6 @@ import io.github.aedev.flow.data.shorts.queue.ShortsQueueLoaderFactory
 import io.github.aedev.flow.data.shorts.queue.ShortsQueuePage
 import io.github.aedev.flow.data.shorts.queue.ShortsQueueSource
 import io.github.aedev.flow.data.stats.VideoStatsRecorder
-import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
@@ -72,6 +71,15 @@ class ShortsViewModelRefreshTest {
         unmockkAll()
     }
 
+    private fun exhaustedLoader(vararg items: ShortVideo): ShortsQueueLoader =
+        object : ShortsQueueLoader {
+            override suspend fun initial(): ShortsQueuePage =
+                ShortsQueuePage(items = items.toList(), exhausted = true)
+
+            override suspend fun more(cursor: String?): ShortsQueuePage =
+                ShortsQueuePage(items = emptyList(), exhausted = true)
+        }
+
     private fun createViewModel(): ShortsViewModel =
         ShortsViewModel(
             context = context,
@@ -91,17 +99,8 @@ class ShortsViewModelRefreshTest {
     @Test
     fun `refreshFeed clears caches and updates shorts queue with fresh items and index zero`() =
         runTest(testDispatcher) {
-            val initialLoader = mockk<ShortsQueueLoader> {
-                coEvery { initial() } returns ShortsQueuePage(items = listOf(initialShort1, initialShort2), exhausted = true)
-                coEvery { more(any()) } returns ShortsQueuePage(items = emptyList(), exhausted = true)
-            }
-            val initialController = ShortsQueueController(primary = initialLoader)
-
-            val freshLoader = mockk<ShortsQueueLoader> {
-                coEvery { initial() } returns ShortsQueuePage(items = listOf(freshShort1, freshShort2), exhausted = true)
-                coEvery { more(any()) } returns ShortsQueuePage(items = emptyList(), exhausted = true)
-            }
-            val freshController = ShortsQueueController(primary = freshLoader)
+            val initialController = ShortsQueueController(primary = exhaustedLoader(initialShort1, initialShort2))
+            val freshController = ShortsQueueController(primary = exhaustedLoader(freshShort1, freshShort2))
 
             every { queueFactory.create(any()) } returns initialController andThen freshController
 
@@ -131,15 +130,15 @@ class ShortsViewModelRefreshTest {
     @Test
     fun `refreshFeed suppresses errors and preserves existing shorts when network fails`() =
         runTest(testDispatcher) {
-            val initialLoader = mockk<ShortsQueueLoader> {
-                coEvery { initial() } returns ShortsQueuePage(items = listOf(initialShort1, initialShort2), exhausted = true)
-                coEvery { more(any()) } returns ShortsQueuePage(items = emptyList(), exhausted = true)
-            }
-            val initialController = ShortsQueueController(primary = initialLoader)
+            val initialController = ShortsQueueController(primary = exhaustedLoader(initialShort1, initialShort2))
 
-            val failingLoader = mockk<ShortsQueueLoader> {
-                coEvery { initial() } throws IOException("Network timeout")
-            }
+            val failingLoader =
+                object : ShortsQueueLoader {
+                    override suspend fun initial(): ShortsQueuePage = throw IOException("Network timeout")
+
+                    override suspend fun more(cursor: String?): ShortsQueuePage =
+                        ShortsQueuePage(items = emptyList(), exhausted = true)
+                }
             val failingController = ShortsQueueController(primary = failingLoader)
 
             every { queueFactory.create(any()) } returns initialController andThen failingController
