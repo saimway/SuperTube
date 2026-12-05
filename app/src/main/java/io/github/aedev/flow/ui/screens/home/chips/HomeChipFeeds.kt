@@ -2,6 +2,7 @@ package io.github.aedev.flow.ui.screens.home.chips
 
 import android.util.Log
 import androidx.lifecycle.SavedStateHandle
+import io.github.aedev.flow.data.local.ChannelSubscription
 import io.github.aedev.flow.data.local.HomeFeedCacheFilters
 import io.github.aedev.flow.data.local.HomeFeedCacheRepository
 import io.github.aedev.flow.data.local.LikedVideosRepository
@@ -211,6 +212,23 @@ class HomeChipFeeds
 
         private fun videos(list: List<Video>): ChipFeed = if (list.isEmpty()) ChipFeed.Empty else ChipFeed.Videos(list)
 
+        private fun List<ChannelSubscription>.avatarMap(): Map<String, String> =
+            buildMap(size) {
+                for (sub in this@avatarMap) {
+                    if (sub.channelThumbnail.isNotEmpty() && !ThumbnailUrlResolver.isUnusableChannelAvatar(sub.channelThumbnail)) {
+                        put(sub.channelId, sub.channelThumbnail)
+                    }
+                }
+            }
+
+        private suspend fun userSubs(): Set<String> =
+            subscriptions.getAllSubscriptions().first().mapTo(HashSet()) { it.channelId }
+
+        private suspend fun withSubscriptionAvatars(videos: List<Video>): List<Video> {
+            if (videos.none { it.channelThumbnailUrl.isBlank() }) return videos
+            return videos.enrichAvatars(subscriptions.getAllSubscriptions().first().avatarMap())
+        }
+
         private suspend fun ranked(videos: List<Video>): List<Video> {
             val exclusions = context.exclusions()
             val pool =
@@ -225,15 +243,7 @@ class HomeChipFeeds
             val subIds = allSubs.mapTo(HashSet(allSubs.size)) { it.channelId }
             val ranked = FlowNeuroEngine.rank(pool, subIds)
             if (ranked.none { it.channelThumbnailUrl.isBlank() }) return ranked
-            val avatars =
-                buildMap(allSubs.size) {
-                    for (sub in allSubs) {
-                        if (sub.channelThumbnail.isNotEmpty() && !ThumbnailUrlResolver.isUnusableChannelAvatar(sub.channelThumbnail)) {
-                            put(sub.channelId, sub.channelThumbnail)
-                        }
-                    }
-                }
-            return ranked.enrichAvatars(avatars)
+            return ranked.enrichAvatars(allSubs.avatarMap())
         }
 
         /**

@@ -73,9 +73,26 @@ jobs:
           build-mode: manual
 
       - name: Build for extraction
-        run: >
-          ./gradlew :app:assembleGithubDebug
-          --no-build-cache --stacktrace
+        run: |
+          set -o pipefail
+          # Stagger slightly so push-triggered builds do not burst Maven Central together.
+          sleep 12
+          log_file=$(mktemp)
+          trap 'rm -f "$log_file"' EXIT
+          for attempt in 1 2 3; do
+            if ./gradlew :app:assembleGithubDebug --no-build-cache --stacktrace 2>&1 | tee "$log_file"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ] && grep -qiE 'status code 429|Too Many Requests|Could not (HEAD|GET|resolve)|Connection reset|timed out|Daemon disappeared' "$log_file"; then
+              delay=$((attempt * 20))
+              echo "::warning::CodeQL build hit transient error on attempt ${attempt}; stopping daemons and retrying in ${delay}s..."
+              ./gradlew --stop || true
+              sleep "$delay"
+            else
+              exit 1
+            fi
+          done
+          exit 1
 
       # The Gradle and Kotlin compile daemons stay resident after the build.
       # Left running, they hold enough heap that CodeQL's query evaluation --

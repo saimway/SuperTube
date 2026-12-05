@@ -1559,7 +1559,7 @@ class FlowNeuroEngine internal constructor(
                     totalInteractions =
                         updatedBrain.totalInteractions +
                             toProcess.size.coerceAtMost(HISTORY_BOOTSTRAP_MAX_INTERACTIONS),
-                    idfWordFrequency = if (idfUpdated) idfWordFrequency.toMap() else currentUserBrain.idfWordFrequency,
+                    idfWordFrequency = idfWordFrequency.toMap(),
                     idfTotalDocuments = idfTotalDocuments,
                     watchHistoryMap = watchHistory.mapValues { it.value.percentWatched },
                     hasCompletedOnboarding = true,

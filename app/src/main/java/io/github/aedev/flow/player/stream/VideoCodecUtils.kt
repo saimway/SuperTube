@@ -277,7 +277,7 @@ object VideoCodecUtils {
             }
         return itagFromUrl(url)
             ?: itagFromId(stream)
-            ?: runCatching { stream.itagItem?.itag?.takeIf { it > 0 } }.getOrNull()
+            ?: runCatching { stream.itagItem?.id?.takeIf { it > 0 } }.getOrNull()
     }
 
     private fun itagFromUrl(url: String): Int? {

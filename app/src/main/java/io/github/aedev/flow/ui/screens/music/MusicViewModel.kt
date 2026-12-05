@@ -428,6 +428,11 @@ class MusicViewModel
                 if (value == null) map.remove(key, deferred)
                 return value
             }
+
+            fun clear() {
+                map.clear()
+                order.clear()
+            }
         }
 
         private val artistDetailsCache = SessionFetchCache<ArtistDetails>(SESSION_CACHE_LIMIT, viewModelScope)
