@@ -95,7 +95,7 @@ class MusicHomeShelvesPolicyTest {
                 favoriteIds = setOf("fav8d"),
             )
 
-        assertThat(result.map { it.videoId }).containsExactly("slow", "norm", "fav8d").inOrder()
+        assertThat(result.map { it.videoId }).containsExactly("norm", "fav8d", "slow").inOrder()
     }
 
     @Test

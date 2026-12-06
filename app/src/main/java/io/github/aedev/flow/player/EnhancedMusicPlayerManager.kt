@@ -1404,6 +1404,7 @@ object EnhancedMusicPlayerManager {
         _radioStationActive.value = false
         _currentQueueIndex.value = 0
         clearPendingPlayNext()
+        clearPendingForwardSkip()
         _currentPosition.value = 0L
         _playingFrom.value = "Flow Music"
         _playerState.value = MusicPlayerState()

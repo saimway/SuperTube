@@ -40,6 +40,7 @@ class MusicSkipPolicyTest {
 
     @After
     fun tearDown() {
+        EnhancedMusicPlayerManager.onServiceStopped()
         EnhancedMusicPlayerManager.clearPendingForwardSkip()
         unmockkStatic(Uri::class)
         Dispatchers.resetMain()
