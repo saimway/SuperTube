@@ -130,20 +130,22 @@ internal fun List<Video>.filterRecentHomeSuggestion(now: Long): List<Video> = fi
 internal fun List<GraphCandidate>.filterRecentHomeSuggestionGraph(now: Long): List<GraphCandidate> =
     filter { candidate -> isRecentHomeSuggestion(candidate.video, now) }
 
+private val EXPLICIT_YEAR_REGEX = Regex("""\b(19\d{2}|20\d{2})\b""")
+
 internal fun isRecentHomeSuggestion(
     video: Video,
     now: Long,
 ): Boolean {
     if (video.isLive) return true
-    if (video.timestamp > 0L) {
-        val age = now - video.timestamp
-        if (age in -86_400_000L..HOME_MAX_SUGGESTION_AGE_MS) return true
-        // When an explicit timestamp is known and older than the cap, only keep if text says otherwise
-    }
+    val hasExplicitTimestamp = video.timestamp > 0L
+    val timestampRecent =
+        hasExplicitTimestamp &&
+            (now - video.timestamp) in -86_400_000L..HOME_MAX_SUGGESTION_AGE_MS
+    if (timestampRecent) return true
 
     val text = video.uploadDate.trim()
     if (text.isBlank() || text.equals("unknown", ignoreCase = true)) {
-        return video.timestamp <= 0L || (now - video.timestamp) <= HOME_MAX_SUGGESTION_AGE_MS
+        return !hasExplicitTimestamp
     }
 
     val parsedTimestamp =
@@ -164,7 +166,20 @@ internal fun isRecentHomeSuggestion(
         lower.contains("week") -> value <= 52
         lower.contains("month") -> value <= 12
         lower.contains("year") -> value <= 1
-        else -> true
+        else -> {
+            val yearMatch = EXPLICIT_YEAR_REGEX.find(lower)?.groupValues?.get(1)?.toIntOrNull()
+            if (yearMatch != null && now > 0L) {
+                val currentYear =
+                    java.time.Instant
+                        .ofEpochMilli(now)
+                        .atZone(java.time.ZoneOffset.UTC)
+                        .year
+                if (yearMatch < currentYear - 1) return false
+            }
+            // If an explicit numeric timestamp proves this video is older than the 1-year cap
+            // and the date text could not contradict it, drop the stale suggestion.
+            !hasExplicitTimestamp
+        }
     }
 }
 

@@ -31,7 +31,9 @@ import io.github.aedev.flow.data.repository.YouTubeRepository
 import io.github.aedev.flow.data.repository.needsChannelMetadata
 import io.github.aedev.flow.data.shorts.ShortsFeedRepository
 import io.github.aedev.flow.data.subscriptions.HomeSubscriptionUploads
+import io.github.aedev.flow.innertube.YouTube
 import io.github.aedev.flow.innertube.pages.renderer.FeedItemOwner
+import io.github.aedev.flow.innertube.pages.renderer.videoOrNull
 import io.github.aedev.flow.ui.screens.home.chips.ChipFeedContext
 import io.github.aedev.flow.ui.screens.home.chips.HomeChipFeeds
 import io.github.aedev.flow.ui.screens.home.chips.HomeChipsState
@@ -57,6 +59,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.lastOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -170,8 +173,15 @@ class HomeViewModel
         private var subsBacklog: List<Video> = emptyList()
 
         private var currentQueryIndex = 0
+        private var refreshEpoch = 0
         private var lastSearchLocaleKey: String? = null
-        private val searchPages = HomeSearchPages({ query, continuation -> repository.searchVideoPage(query, continuation) })
+        private val searchPages =
+            HomeSearchPages(
+                searchWithParams = { query, continuation, params ->
+                    repository.searchVideoPage(query, continuation, params)
+                },
+            )
+        private var hydrateJob: Job? = null
         private val discoveryQueries = mutableListOf<String>()
         private var wave2Job: Job? = null
         private var feedJob: Job? = null
@@ -236,8 +246,8 @@ class HomeViewModel
                     )
                 }
             } else {
-                hydratePersistentHomeFeed()
-                loadFlowFeed(forceRefresh = true)
+                hydrateJob = hydratePersistentHomeFeed()
+                loadFlowFeed(forceRefresh = true, isUserRefresh = false)
             }
         }
 
@@ -536,7 +546,7 @@ class HomeViewModel
         private suspend fun cacheFilters(hiddenChannels: Set<String>? = null): HomeFeedCacheFilters =
             HomeFeedCacheFilters(watchedVideoIds = watchedVideoIds.value, exclusions = feedExclusions(hiddenChannels))
 
-        private fun hydratePersistentHomeFeed() {
+        private fun hydratePersistentHomeFeed(): Job =
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
                 val cached =
                     runCatching {
@@ -580,9 +590,39 @@ class HomeViewModel
                     persistentHomeFeedCache.saveLastFeed(it)
                 }
             }
-        }
 
-        fun loadFlowFeed(forceRefresh: Boolean = false) {
+        private suspend fun fetchExploreDiscoveryVideos(epoch: Int): List<Video> =
+            supervisorScope {
+                HomeDiscoveryParamsPolicy
+                    .exploreDestinationsFor(epoch, count = 2)
+                    .map { destination ->
+                        async {
+                            try {
+                                withTimeoutOrNull(4_500L) {
+                                    YouTube
+                                        .exploreDestination(destination.browseId, destination.params)
+                                        .lastOrNull()
+                                        ?.shelves
+                                        .orEmpty()
+                                        .flatMap { shelf -> shelf.items }
+                                        .mapNotNull { it.videoOrNull() }
+                                }.orEmpty()
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (_: Exception) {
+                                emptyList()
+                            }
+                        }
+                    }.awaitAll()
+                    .flatten()
+                    .distinctBy { it.id }
+                    .filterValid()
+            }
+
+        fun loadFlowFeed(
+            forceRefresh: Boolean = false,
+            isUserRefresh: Boolean = false,
+        ) {
             if (_uiState.value.isLoading && !forceRefresh) return
 
             wave2Job?.cancel()
@@ -591,13 +631,15 @@ class HomeViewModel
             channelMemoryJob?.cancel()
             visibleMetadataJob?.cancel()
             feedGeneration++
+            val epoch = if (forceRefresh) ++refreshEpoch else refreshEpoch
             _uiState.update { it.copy(isLoading = true, error = null) }
 
             feedJob =
                 viewModelScope.launch(PerformanceDispatcher.networkIO) {
                     try {
+                        FlowNeuroEngine.initialize(appContext)
                         discoveryQueries.clear()
-                        val localeKey = "${io.github.aedev.flow.innertube.YouTube.locale.hl}|${io.github.aedev.flow.innertube.YouTube.locale.gl}"
+                        val localeKey = "${YouTube.locale.hl}|${YouTube.locale.gl}"
                         if (localeKey != lastSearchLocaleKey) {
                             searchPages.reset()
                             lastSearchLocaleKey = localeKey
@@ -622,15 +664,21 @@ class HomeViewModel
                                     val deferredDiscovery =
                                         async {
                                             wave1Queries
-                                                .map { query ->
+                                                .mapIndexed { idx, query ->
                                                     async {
+                                                        val params =
+                                                            HomeDiscoveryParamsPolicy.wave1Params(
+                                                                queryIndex = idx,
+                                                                forceRefresh = forceRefresh,
+                                                                refreshEpoch = epoch,
+                                                            )
                                                         query to
                                                             try {
                                                                 withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
                                                                     if (forceRefresh) {
-                                                                        searchPages.refreshPage(query)
+                                                                        searchPages.refreshPage(query, params)
                                                                     } else {
-                                                                        searchPages.firstPage(query)
+                                                                        searchPages.firstPage(query, params)
                                                                     }
                                                                 }.orEmpty()
                                                             } catch (c: CancellationException) {
@@ -640,6 +688,13 @@ class HomeViewModel
                                                             }
                                                     }
                                                 }.awaitAll()
+                                        }
+
+                                    val deferredColdExplore =
+                                        if (userSubs.isEmpty()) {
+                                            async { fetchExploreDiscoveryVideos(epoch) }
+                                        } else {
+                                            null
                                         }
 
                                     // ── Related-graph lane: harvest /next neighbours of recent positives ──
@@ -654,8 +709,16 @@ class HomeViewModel
                                             }
                                         }
 
+                                    val discovery = deferredDiscovery.await()
+                                    val coldExplore = deferredColdExplore?.await().orEmpty()
+                                    val mergedDiscovery =
+                                        if (coldExplore.isNotEmpty()) {
+                                            discovery + listOf("explore" to coldExplore)
+                                        } else {
+                                            discovery
+                                        }
                                     Wave1FeedResults(
-                                        discovery = deferredDiscovery.await(),
+                                        discovery = mergedDiscovery,
                                         related = deferredRelated.await(),
                                     )
                                 }
@@ -742,7 +805,7 @@ class HomeViewModel
                             pairs: List<Pair<String, List<Video>>>,
                             bypassSeenGate: Boolean = false,
                             minRel: Double = NeuroScoring.LANE_RELEVANCE_FLOOR,
-                            respectOnScreen: Boolean = !forceRefresh,
+                            respectOnScreen: Boolean = true,
                         ): Pair<HomeFeedLanes, HomeFeedMix> {
                             val built =
                                 buildHomeFeedLanes(
@@ -792,22 +855,35 @@ class HomeViewModel
                         var lanes = initialAssembly.first
                         var mix = initialAssembly.second
 
-                        // Recovery Stage 1: If Wave 1 yielded empty or too few cards, promote Wave 2 queries inline.
-                        if ((mix.videos.isEmpty() || mix.videos.size < MIN_PAGE_SIZE) && currentQueryIndex < discoveryQueries.size) {
-                            val promotedQueries = discoveryQueries.drop(currentQueryIndex).take(WAVE_1_MAX_QUERIES)
-                            currentQueryIndex += promotedQueries.size
+                        // Recovery Stage 1: If Wave 1 yielded empty or too few cards, promote Wave 2 queries inline
+                        // and pull Explore destination shelves if discovery is still thin.
+                        if (mix.videos.isEmpty() || mix.videos.size < MIN_PAGE_SIZE) {
+                            val promotedQueries =
+                                if (currentQueryIndex < discoveryQueries.size) {
+                                    discoveryQueries.drop(currentQueryIndex).take(WAVE_1_MAX_QUERIES).also {
+                                        currentQueryIndex += it.size
+                                    }
+                                } else {
+                                    emptyList()
+                                }
                             val promotedPairs =
                                 supervisorScope {
                                     promotedQueries
-                                        .map { query ->
+                                        .mapIndexed { idx, query ->
                                             async {
+                                                val params =
+                                                    HomeDiscoveryParamsPolicy.wave2Params(
+                                                        queryIndex = idx,
+                                                        forceRefresh = forceRefresh,
+                                                        refreshEpoch = epoch,
+                                                    )
                                                 query to
                                                     try {
                                                         withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
                                                             if (forceRefresh) {
-                                                                searchPages.refreshPage(query)
+                                                                searchPages.refreshPage(query, params)
                                                             } else {
-                                                                searchPages.firstPage(query)
+                                                                searchPages.firstPage(query, params)
                                                             }
                                                         }.orEmpty()
                                                     } catch (c: CancellationException) {
@@ -818,17 +894,25 @@ class HomeViewModel
                                             }
                                         }.awaitAll()
                                 }
+                            val extraExplore =
+                                if (userSubs.isNotEmpty() &&
+                                    (mix.videos.size < MIN_PAGE_SIZE || promotedPairs.all { it.second.isEmpty() })
+                                ) {
+                                    listOf("explore" to fetchExploreDiscoveryVideos(epoch))
+                                } else {
+                                    emptyList()
+                                }
                             reportQueryNovelty(promotedPairs)
-                            discoveryPairs = discoveryPairs + promotedPairs
-                            rawDiscovery = discoveryPairs.flatMap { it.second }
+                            discoveryPairs = discoveryPairs + promotedPairs + extraExplore
+                            rawDiscovery = (rawDiscovery + promotedPairs.flatMap { it.second } + extraExplore.flatMap { it.second }).distinctBy { it.id }
                             val rebuilt = assembleCurrentLanes(rawDiscovery, discoveryPairs)
                             lanes = rebuilt.first
                             mix = rebuilt.second
                         }
 
-                        // Recovery Stage 2: If strict seen-gate / relevance floor pruned everything,
+                        // Recovery Stage 2: If strict seen-gate / relevance floor pruned too aggressively,
                         // pull reserve cache and run a relaxed pass while still respecting exclusions & watched.
-                        if (mix.videos.isEmpty()) {
+                        if (mix.videos.size < HOME_LOAD_MORE_MIN_CARDS) {
                             val reserveVideos =
                                 try {
                                     persistentHomeFeedCache
@@ -849,45 +933,62 @@ class HomeViewModel
                                     pairs = discoveryPairs,
                                     bypassSeenGate = true,
                                     minRel = 0.0,
-                                    respectOnScreen = false,
+                                    respectOnScreen = mix.videos.isNotEmpty(),
                                 )
-                            if (rebuilt.second.videos.isNotEmpty()) {
+                            if (rebuilt.second.videos.size > mix.videos.size) {
                                 rawDiscovery = expandedDiscovery
                                 lanes = rebuilt.first
                                 mix = rebuilt.second
                             }
                         }
 
-                        // Recovery Stage 3: Before ever showing "Couldn't refresh your feed", try live broad starter queries.
+                        // Recovery Stage 3: Before ever showing "Couldn't refresh your feed", try live
+                        // broad starter queries with fresh upload filters + Explore destinations.
                         if (mix.videos.isEmpty()) {
                             val starterQueries = NeuroDiscovery.STARTER_QUERIES.shuffled().take(4)
-                            val starterPairs =
+                            val (starterPairs, exploreFallback) =
                                 supervisorScope {
-                                    starterQueries
-                                        .map { query ->
-                                            async {
-                                                query to
-                                                    try {
-                                                        withTimeoutOrNull(SEARCH_TIMEOUT_MS) { searchPages.firstPage(query) }.orEmpty()
-                                                    } catch (c: CancellationException) {
-                                                        throw c
-                                                    } catch (_: Exception) {
-                                                        emptyList()
+                                    val deferredStarter =
+                                        async {
+                                            starterQueries
+                                                .mapIndexed { idx, query ->
+                                                    async {
+                                                        val params =
+                                                            if (idx % 2 == 0) {
+                                                                HomeDiscoveryParamsPolicy.fallbackFreshParams(epoch + idx)
+                                                            } else {
+                                                                null
+                                                            }
+                                                        query to
+                                                            try {
+                                                                withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                                                                    searchPages.firstPage(query, params)
+                                                                }.orEmpty()
+                                                            } catch (c: CancellationException) {
+                                                                throw c
+                                                            } catch (_: Exception) {
+                                                                emptyList()
+                                                            }
                                                     }
-                                            }
-                                        }.awaitAll()
+                                                }.awaitAll()
+                                        }
+                                    val deferredExplore = async { fetchExploreDiscoveryVideos(epoch + 1) }
+                                    deferredStarter.await() to deferredExplore.await()
                                 }
-                            val starterDiscovery = (rawDiscovery + starterPairs.flatMap { it.second }).distinctBy { it.id }
+                            val starterExplorePairs =
+                                if (exploreFallback.isNotEmpty()) listOf("explore" to exploreFallback) else emptyList()
+                            val starterDiscovery =
+                                (rawDiscovery + starterPairs.flatMap { it.second } + exploreFallback).distinctBy { it.id }
                             val rebuilt =
                                 assembleCurrentLanes(
                                     discoveryPool = starterDiscovery,
-                                    pairs = discoveryPairs + starterPairs,
+                                    pairs = discoveryPairs + starterPairs + starterExplorePairs,
                                     bypassSeenGate = true,
                                     minRel = 0.0,
                                     respectOnScreen = false,
                                 )
                             if (rebuilt.second.videos.isNotEmpty()) {
-                                discoveryPairs = discoveryPairs + starterPairs
+                                discoveryPairs = discoveryPairs + starterPairs + starterExplorePairs
                                 rawDiscovery = starterDiscovery
                                 lanes = rebuilt.first
                                 mix = rebuilt.second
@@ -908,7 +1009,10 @@ class HomeViewModel
                             .mapTo(relatedPickIds) { it.video.id }
 
                         if (finalMix.isEmpty()) {
-                            settleWithoutFeed(error = appContext.getString(R.string.home_refresh_failed))
+                            settleWithoutFeed(
+                                error = appContext.getString(R.string.home_refresh_failed),
+                                isUserRefresh = isUserRefresh,
+                            )
                             return@launch
                         }
                         val relatedMetrics =
@@ -1013,7 +1117,7 @@ class HomeViewModel
                         // Enrich (post-paint) with related neighbours of saved/watched videos.
                         enrichFeedWithSavedInterest(userSubs, taste)
 
-                        startWave2Discovery(finalMix, userSubs, taste)
+                        startWave2Discovery(finalMix, userSubs, taste, forceRefresh, epoch)
                         startSubscriptionTopUp(userSubs, storedFeed)
                         startChannelMemoryRefresh(userSubs)
                         val offTopicNeighbours = rawNeighbours.map { it.channelId }.toSet() - lanes.relevantNeighbourChannels
@@ -1023,7 +1127,10 @@ class HomeViewModel
                         throw cancellation
                     } catch (e: Exception) {
                         Log.w(TAG, "Home feed load failed: ${e::class.simpleName}: ${e.message}")
-                        settleWithoutFeed(error = appContext.getString(R.string.error_failed_to_load_feed))
+                        settleWithoutFeed(
+                            error = appContext.getString(R.string.home_refresh_failed),
+                            isUserRefresh = isUserRefresh,
+                        )
                     }
                 }
         }
@@ -1068,6 +1175,8 @@ class HomeViewModel
             finalMix: List<Video>,
             userSubs: Set<String>,
             taste: FeedTasteProfile,
+            forceRefresh: Boolean,
+            epoch: Int,
         ) {
             val wave2Queries = discoveryQueries.drop(currentQueryIndex)
             // Asked once whatever they return: load-more must not search them again (#907).
@@ -1080,12 +1189,22 @@ class HomeViewModel
                         try {
                             val wave2Raw =
                                 wave2Queries
-                                    .map { q ->
+                                    .mapIndexed { idx, q ->
                                         async {
+                                            val params =
+                                                HomeDiscoveryParamsPolicy.wave2Params(
+                                                    queryIndex = idx,
+                                                    forceRefresh = forceRefresh,
+                                                    refreshEpoch = epoch,
+                                                )
                                             q to (
-                                                withTimeoutOrNull(6_000L) {
+                                                withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
                                                     try {
-                                                        searchPages.firstPage(q)
+                                                        if (forceRefresh) {
+                                                            searchPages.refreshPage(q, params)
+                                                        } else {
+                                                            searchPages.firstPage(q, params)
+                                                        }
                                                     } catch (cancellation: CancellationException) {
                                                         throw cancellation
                                                     } catch (error: Exception) {
@@ -1410,12 +1529,18 @@ class HomeViewModel
                     listOfNotNull(continued) +
                         coroutineScope {
                             searchQueries
-                                .map { query ->
+                                .mapIndexed { idx, query ->
                                     async {
+                                        val params =
+                                            if ((currentQueryIndex + idx) % 2 == 0) {
+                                                HomeDiscoveryParamsPolicy.fallbackFreshParams(currentQueryIndex + idx)
+                                            } else {
+                                                null
+                                            }
                                         query to (
                                             withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
                                                 try {
-                                                    searchPages.firstPage(query)
+                                                    searchPages.firstPage(query, params)
                                                 } catch (cancellation: CancellationException) {
                                                     throw cancellation
                                                 } catch (error: Exception) {
@@ -1449,18 +1574,31 @@ class HomeViewModel
                     }
                 }
 
-                suspend fun addDiscovery(videos: List<Video>) {
+                val pageExclusions = feedExclusions()
+
+                suspend fun addDiscovery(
+                    videos: List<Video>,
+                    minRel: Double = NeuroScoring.LANE_RELEVANCE_FLOOR,
+                    bypassSeenGate: Boolean = false,
+                ) {
                     val newVideos =
                         videos
                             .filterValid()
                             .filterWatched(watchedVideoIds.value)
                             .filterRecentHomeSuggestion(now)
+                            .filterNot(pageExclusions::hidesFromRecommendations)
                     if (newVideos.isEmpty()) return
                     val rankedDiscovery =
                         FlowNeuroEngine
                             .shareByInterest(
                                 demoteByFit(
-                                    FlowNeuroEngine.rank(newVideos, userSubs, NeuroScoring.LANE_RELEVANCE_FLOOR, snapshotTrace),
+                                    FlowNeuroEngine.rank(
+                                        newVideos,
+                                        userSubs,
+                                        minRel,
+                                        snapshotTrace,
+                                        bypassSeenGate = bypassSeenGate,
+                                    ),
                                     taste,
                                 ),
                             ).let { spreadAcrossSearches(it, queries::get, it.size) }
@@ -1550,6 +1688,45 @@ class HomeViewModel
                         )
                         Log.d(TAG, "Load-more fallback: ${fallbackSeeds.size} feed/saved seeds → page=${page.size}")
                     }
+                }
+
+                if (page.size < MIN_PAGE_SIZE && rawVideos.isNotEmpty()) {
+                    addDiscovery(rawVideos, minRel = 0.0, bypassSeenGate = true)
+                }
+
+                if (page.size < MIN_PAGE_SIZE && homePrefetchQueue.isCurrent(generation)) {
+                    val starterQueries = NeuroDiscovery.STARTER_QUERIES.shuffled().take(2)
+                    val (starterSearches, exploreExtras) =
+                        coroutineScope {
+                            val deferredStarter =
+                                async {
+                                    starterQueries
+                                        .mapIndexed { idx, query ->
+                                            async {
+                                                val params =
+                                                    HomeDiscoveryParamsPolicy.fallbackFreshParams(currentQueryIndex + idx)
+                                                query to
+                                                    try {
+                                                        withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                                                            searchPages.firstPage(query, params)
+                                                        }.orEmpty()
+                                                    } catch (cancellation: CancellationException) {
+                                                        throw cancellation
+                                                    } catch (_: Exception) {
+                                                        emptyList()
+                                                    }
+                                            }
+                                        }.awaitAll()
+                                }
+                            val deferredExplore =
+                                async {
+                                    fetchExploreDiscoveryVideos(refreshEpoch + currentQueryIndex + 1)
+                                }
+                            deferredStarter.await() to deferredExplore.await()
+                        }
+                    queries += queriesById(starterSearches)
+                    val recoveryPool = (starterSearches.flatMap { it.second } + exploreExtras).distinctBy { it.id }
+                    addDiscovery(recoveryPool, minRel = 0.0, bypassSeenGate = true)
                 }
 
                 return finish()
@@ -1689,81 +1866,158 @@ class HomeViewModel
          * earlier refresh) it stays, but stops showing a spinner. If there was none, it triggers fallback
          * to starter queries, and if still empty, sets an error so the user can retry.
          */
-        private fun settleWithoutFeed(error: String? = null) {
+        private fun settleWithoutFeed(
+            error: String? = null,
+            isUserRefresh: Boolean = false,
+        ) {
             cachedOnScreenIds = null
-            var keptFeed = false
             val defaultError = error ?: appContext.getString(R.string.home_refresh_failed)
-            _uiState.update {
-                keptFeed = it.isFlowFeed && it.videos.isNotEmpty()
-                if (keptFeed) {
-                    it.copy(isLoading = false, isRefreshing = false)
-                } else {
-                    it.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        hasMorePages = false,
-                        isFlowFeed = false,
-                        error = defaultError,
-                    )
-                }
-            }
-            if (keptFeed) {
-                refreshFailureEvents.trySend(Unit)
-                return
-            }
+            val hadFeedAlready = _uiState.value.let { it.isFlowFeed && it.videos.isNotEmpty() }
 
-            // Screen has no feed to show: trigger fallback to starter queries so cold start / refresh doesn't stay blank
+            // Never flash "Couldn't refresh your feed" or emit the error snackbar before waiting
+            // for initial cache hydration AND attempting live starter + Explore + cache recovery.
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
-                val starterVideos =
+                hydrateJob?.let { job ->
+                    withTimeoutOrNull(1_500L) { job.join() }
+                }
+
+                val subScope = runCatching { subscriptionScope() }.getOrNull()
+                val userSubs = subScope?.boosted.orEmpty()
+                val exclusions = feedExclusions(subScope?.hidden)
+                val now = System.currentTimeMillis()
+                val epoch = refreshEpoch + 1
+
+                val recoveredVideos =
                     try {
-                        val exclusions = feedExclusions()
                         val queries = NeuroDiscovery.STARTER_QUERIES.shuffled().take(4)
-                        supervisorScope {
-                            queries
-                                .map { query ->
+                        val (starterList, exploreList) =
+                            supervisorScope {
+                                val deferredStarters =
                                     async {
-                                        try {
-                                            withTimeoutOrNull(SEARCH_TIMEOUT_MS) { searchPages.firstPage(query) }.orEmpty()
-                                        } catch (c: CancellationException) {
-                                            throw c
-                                        } catch (_: Exception) {
-                                            emptyList()
-                                        }
+                                        queries
+                                            .mapIndexed { idx, query ->
+                                                async {
+                                                    val params =
+                                                        if (idx % 2 == 0) {
+                                                            HomeDiscoveryParamsPolicy.fallbackFreshParams(epoch + idx)
+                                                        } else {
+                                                            null
+                                                        }
+                                                    try {
+                                                        withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                                                            searchPages.firstPage(query, params)
+                                                        }.orEmpty()
+                                                    } catch (c: CancellationException) {
+                                                        throw c
+                                                    } catch (_: Exception) {
+                                                        emptyList()
+                                                    }
+                                                }
+                                            }.awaitAll()
+                                            .flatten()
                                     }
-                                }.awaitAll()
-                                .flatten()
-                        }.distinctBy { it.id }
+                                val deferredExplore = async { fetchExploreDiscoveryVideos(epoch) }
+                                deferredStarters.await() to deferredExplore.await()
+                            }
+                        (starterList + exploreList)
+                            .distinctBy { it.id }
                             .filterValid()
                             .filterWatched(watchedVideoIds.value)
+                            .filterRecentHomeSuggestion(now)
                             .filterNot(exclusions::hidesFromRecommendations)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
                         emptyList()
                     }
 
-                if (starterVideos.isNotEmpty()) {
-                    val fallbackFeed = starterVideos.take(HOME_TARGET_SIZE)
-                    HomeFeedCache.update(fallbackFeed, _uiState.value.shorts)
-                    _uiState.update {
-                        it.copy(
-                            videos = fallbackFeed,
-                            isLoading = false,
-                            isRefreshing = false,
-                            isFlowFeed = true,
-                            error = null,
-                            lastRefreshTime = System.currentTimeMillis(),
-                        )
+                if (recoveredVideos.isNotEmpty()) {
+                    val ranked =
+                        runCatching {
+                            FlowNeuroEngine.initialize(appContext)
+                            FlowNeuroEngine.rank(
+                                recoveredVideos,
+                                userSubs,
+                                minRelevance = 0.0,
+                                bypassSeenGate = true,
+                            )
+                        }.getOrDefault(recoveredVideos)
+                    val fallbackFeed =
+                        spaceByChannel(ranked, gap = CHANNEL_GAP)
+                            .take(HOME_TARGET_SIZE)
+                    val updateVisible = !_uiState.value.isFlowFeed || _uiState.value.videos.isEmpty() || isUserRefresh
+                    if (updateVisible) {
+                        HomeFeedCache.update(fallbackFeed, _uiState.value.shorts)
+                        persistentHomeFeedCache.saveLastFeed(fallbackFeed)
                     }
-                } else {
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        if (state.isFlowFeed && state.videos.isNotEmpty() && !isUserRefresh) {
+                            state.copy(isLoading = false, isRefreshing = false, error = null)
+                        } else {
+                            state.copy(
+                                videos = fallbackFeed,
+                                isLoading = false,
+                                isRefreshing = false,
+                                hasMorePages = true,
+                                loadMoreFailed = false,
+                                isFlowFeed = true,
+                                error = null,
+                                lastRefreshTime = System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
+                // Live network recovery produced nothing: fall back to persistent cache before showing an error.
+                if (_uiState.value.videos.isEmpty()) {
+                    val cachedFallback =
+                        runCatching {
+                            persistentHomeFeedCache.loadLastFeed(cacheFilters(subScope?.hidden))
+                        }.getOrDefault(emptyList())
+                            .filterValid()
+                            .filterWatched(watchedVideoIds.value)
+                    if (cachedFallback.isNotEmpty()) {
+                        val fallbackFeed = cachedFallback.take(HOME_TARGET_SIZE)
+                        HomeFeedCache.update(fallbackFeed, _uiState.value.shorts)
+                        _uiState.update {
+                            it.copy(
+                                videos = fallbackFeed,
+                                isLoading = false,
+                                isRefreshing = false,
+                                hasMorePages = true,
+                                loadMoreFailed = false,
+                                isFlowFeed = true,
+                                error = null,
+                                lastRefreshTime = System.currentTimeMillis(),
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                var keptFeed = hadFeedAlready
+                _uiState.update { state ->
+                    keptFeed = state.isFlowFeed && state.videos.isNotEmpty()
+                    if (keptFeed) {
+                        state.copy(isLoading = false, isRefreshing = false, error = null)
+                    } else {
+                        state.copy(
                             error = defaultError,
                             isLoading = false,
                             isRefreshing = false,
+                            hasMorePages = false,
                             isFlowFeed = false,
                         )
                     }
+                }
+                if (HomeDiscoveryParamsPolicy.shouldNotifyRefreshFailure(
+                        isUserRefresh = isUserRefresh,
+                        keptFeed = keptFeed,
+                        recoveredAfterFallback = false,
+                    )
+                ) {
+                    refreshFailureEvents.trySend(Unit)
                 }
             }
         }
@@ -1773,7 +2027,7 @@ class HomeViewModel
          */
         fun refreshFeed() {
             _uiState.update { it.copy(pendingFeed = null) }
-            reloadFeed()
+            reloadFeed(isUserRefresh = true)
         }
 
         /** The New videos button: the held feed replaces the cached cards. */
@@ -1804,14 +2058,14 @@ class HomeViewModel
         }
 
         /** Starts over, replacing a load already running: a changed setting must apply to the next feed. */
-        private fun reloadFeed() {
+        private fun reloadFeed(isUserRefresh: Boolean = false) {
             cachedOnScreenIds = null
             _uiState.update { it.copy(pendingFeed = null) }
             resetHomePrefetch()
             wave2Job?.cancel()
             HomeFeedCache.clear()
             _uiState.update { it.copy(isRefreshing = true) }
-            loadFlowFeed(forceRefresh = true)
+            loadFlowFeed(forceRefresh = true, isUserRefresh = isUserRefresh)
         }
 
         /**
@@ -1985,7 +2239,7 @@ class HomeViewModel
             _uiState.update { it.copy(pendingFeed = null) }
             resetHomePrefetch()
             wave2Job?.cancel()
-            loadFlowFeed(forceRefresh = true)
+            loadFlowFeed(forceRefresh = true, isUserRefresh = true)
         }
 
         private fun cacheCandidates(

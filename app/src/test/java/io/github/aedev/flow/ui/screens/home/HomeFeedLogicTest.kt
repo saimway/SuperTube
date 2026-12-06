@@ -738,5 +738,9 @@ class HomeFeedLogicTest {
         assertThat(isRecentHomeSuggestion(suggestion("2 weeks ago"), now)).isTrue()
         assertThat(isRecentHomeSuggestion(suggestion("", isLive = true), now)).isTrue()
         assertThat(isRecentHomeSuggestion(suggestion("2 years ago"), now)).isFalse()
+        // Explicit old timestamp must not be overridden by unparseable non-English text
+        assertThat(isRecentHomeSuggestion(suggestion("hace 3 años", timestamp = now - 3L * 365L * 86_400_000L), now)).isFalse()
+        assertThat(isRecentHomeSuggestion(suggestion("Oct 14, 2020", timestamp = 0L), now)).isFalse()
+        assertThat(isRecentHomeSuggestion(suggestion("2020-05-01", timestamp = 0L), now)).isFalse()
     }
 }

@@ -153,4 +153,33 @@ class HomeSearchPagesTest {
             assertThat(refreshed.map { it.id }).containsExactly("pixel-single")
             assertThat(calls).containsExactly("pixel" to null, "pixel" to null)
         }
+
+    @Test
+    fun `params-filtered searches cache and paginate independently from unfiltered searches`() =
+        runBlocking<Unit> {
+            val paramCalls = mutableListOf<Triple<String, String?, String?>>()
+            val paramPages =
+                HomeSearchPages(
+                    searchWithParams = { query, continuation, params ->
+                        paramCalls += Triple(query, continuation, params)
+                        val tag = params ?: "all"
+                        Result.success(listOf(video("$query-$tag-${continuation ?: "1"}")) to "$tag-next")
+                    },
+                    clock = { now },
+                )
+
+            val allPage = paramPages.firstPage("tech", params = null)
+            val monthPage = paramPages.firstPage("tech", params = "THIS_MONTH")
+            val monthRefreshed = paramPages.refreshPage("tech", params = "THIS_MONTH")
+
+            assertThat(allPage.map { it.id }).containsExactly("tech-all-1")
+            assertThat(monthPage.map { it.id }).containsExactly("tech-THIS_MONTH-1")
+            assertThat(monthRefreshed.map { it.id }).containsExactly("tech-THIS_MONTH-THIS_MONTH-next")
+            assertThat(paramPages.queryOf("tech-THIS_MONTH-1")).isEqualTo("tech")
+            assertThat(paramCalls).containsExactly(
+                Triple("tech", null, null),
+                Triple("tech", null, "THIS_MONTH"),
+                Triple("tech", "THIS_MONTH-next", "THIS_MONTH"),
+            ).inOrder()
+        }
 }

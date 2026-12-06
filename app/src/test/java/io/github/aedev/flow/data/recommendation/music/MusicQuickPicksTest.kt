@@ -114,4 +114,13 @@ class MusicQuickPicksTest {
         assertThat(mixed.count { it.artists.first().id == "UCnf" }).isEqualTo(3)
         assertThat(mixed.map { it.videoId }).containsAtLeast("r1", "r3")
     }
+
+    @Test
+    fun `discoveryCapFor expands on cold start and caps charts once personal lanes exist`() {
+        assertThat(MusicQuickPicks.discoveryCapFor(emptyList())).isEqualTo(MusicQuickPicks.TARGET)
+        assertThat(MusicQuickPicks.discoveryCapFor(listOf(listOf(track("a", "UC1")))))
+            .isAtLeast(MusicQuickPicks.TARGET / 2)
+        assertThat(MusicQuickPicks.discoveryCapFor(listOf((0 until 5).map { track("p$it", "UC$it") })))
+            .isEqualTo(MusicQuickPicks.DISCOVERY_MAX_PICKS)
+    }
 }

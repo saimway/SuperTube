@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 internal class SessionPlayer(
     player: Player,
     private val requester: () -> MediaSession.ControllerInfo?,
+    private val onSeekCommand: (seekCommand: Int, mediaItemIndex: Int, currentIndex: Int) -> Unit = { _, _, _ -> },
     private val onResume: () -> Unit,
 ) : ForwardingSimpleBasePlayer(player) {
     /** Republishes the state whenever the followed session changes, for as long as [scope] lives. */
@@ -62,7 +63,11 @@ internal class SessionPlayer(
         positionMs: Long,
         seekCommand: Int,
     ): ListenableFuture<*> {
-        val remote = driven() ?: return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+        val remote = driven()
+        if (remote == null) {
+            onSeekCommand(seekCommand, mediaItemIndex, currentMediaItemIndex)
+            return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+        }
         when (seekCommand) {
             COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> remote.command("next")
             COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> remote.command("previous")

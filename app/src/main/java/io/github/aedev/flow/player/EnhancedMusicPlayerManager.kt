@@ -195,6 +195,50 @@ object EnhancedMusicPlayerManager {
     private var pendingPlayNextMediaId: String? = null
     private var pendingPlayNextMediaIndex: Int = MusicQueuePlanner.INDEX_UNSET
 
+    @Volatile
+    private var pendingForwardSkip: MusicSkipPolicy.PendingForwardSkip? = null
+
+    private val forwardSkipLock = Any()
+
+    private fun markForwardSkip(
+        fromTrackId: String?,
+        toTrackId: String,
+    ) {
+        if (fromTrackId.isNullOrBlank() || toTrackId.isBlank() || fromTrackId == toTrackId) return
+        synchronized(forwardSkipLock) {
+            pendingForwardSkip =
+                MusicSkipPolicy.PendingForwardSkip(
+                    fromTrackId = fromTrackId,
+                    toTrackId = toTrackId,
+                    markedAtMs = System.currentTimeMillis(),
+                )
+        }
+    }
+
+    fun clearPendingForwardSkip(incomingTrackId: String? = null) {
+        synchronized(forwardSkipLock) {
+            val current = pendingForwardSkip ?: return
+            if (incomingTrackId == null || current.toTrackId != incomingTrackId) {
+                pendingForwardSkip = null
+            }
+        }
+    }
+
+    fun consumePendingForwardSkip(
+        fromTrackId: String?,
+        altFromTrackId: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean =
+        synchronized(forwardSkipLock) {
+            val pending = pendingForwardSkip ?: return@synchronized false
+            if (MusicSkipPolicy.matchesPendingForwardSkip(pending, fromTrackId, altFromTrackId, nowMs)) {
+                pendingForwardSkip = null
+                true
+            } else {
+                false
+            }
+        }
+
     // OPTIMIZED: Pre-fetch next track to reduce gap
     private fun prefetchNextTrack() {
         val queue = _queue.value
@@ -629,6 +673,7 @@ object EnhancedMusicPlayerManager {
         track: MusicTrack,
         sourceName: String? = null,
     ) {
+        clearPendingForwardSkip(incomingTrackId = track.videoId)
         clearPendingPlayNext()
         player?.stop()
         player?.clearMediaItems()
@@ -688,6 +733,7 @@ object EnhancedMusicPlayerManager {
         }
         val restoredStart = resumePosition?.takeIf { (id, _) -> id == track.videoId && startPositionMs == 0L }?.second
         resumePosition = null
+        clearPendingForwardSkip(incomingTrackId = track.videoId)
         player?.stop()
         player?.clearMediaItems()
         clearPendingPlayNext()
@@ -1093,6 +1139,8 @@ object EnhancedMusicPlayerManager {
 
         if (idx != -1 && idx < queue.size - 1) {
             val nextTrack = queue[idx + 1]
+            val outgoingId = _currentTrack.value?.videoId ?: queue.getOrNull(idx)?.videoId
+            markForwardSkip(outgoingId, nextTrack.videoId)
             setPendingTrack(nextTrack)
             scope.launch { _playerEvents.emit(PlayerEvent.RequestPlayTrack(nextTrack)) }
         }
@@ -1100,6 +1148,7 @@ object EnhancedMusicPlayerManager {
 
     fun playPrevious() {
         PlaybackTarget.current?.let { return it.command("previous") }
+        clearPendingForwardSkip()
         scope.launch {
             val queue = _queue.value
             val idx = currentPlaybackQueueIndex()
@@ -1123,6 +1172,13 @@ object EnhancedMusicPlayerManager {
         if (index in queue.indices) {
             clearPendingPlayNext()
             val track = queue[index]
+            val currentIdx = currentPlaybackQueueIndex()
+            if (currentIdx != -1 && index > currentIdx) {
+                val outgoingId = _currentTrack.value?.videoId ?: queue.getOrNull(currentIdx)?.videoId
+                markForwardSkip(outgoingId, track.videoId)
+            } else {
+                clearPendingForwardSkip()
+            }
             setPendingTrack(track)
             scope.launch { _playerEvents.emit(PlayerEvent.RequestPlayTrack(track)) }
         }

@@ -63,6 +63,7 @@ import io.github.aedev.flow.data.profile.ProfileSwitchGate
 import io.github.aedev.flow.data.recommendation.music.MusicBrainEngine
 import io.github.aedev.flow.data.recommendation.music.isHiddenArtist
 import io.github.aedev.flow.data.recommendation.music.onRepeatShelf
+import io.github.aedev.flow.player.MusicSkipPolicy
 import io.github.aedev.flow.data.scrobble.ScrobbleRules
 import io.github.aedev.flow.extensions.setOffloadEnabled
 import io.github.aedev.flow.innertube.YouTube
@@ -586,15 +587,50 @@ class Media3MusicService : MediaLibraryService() {
                     mediaItem: androidx.media3.common.MediaItem?,
                     reason: Int,
                 ) {
+                    val prevIndex = lastKnownMediaItemIndex
+                    val newIndex = player.currentMediaItemIndex
+                    val itemCount = player.mediaItemCount
+                    val repeatAll = player.repeatMode == Player.REPEAT_MODE_ALL
+                    lastKnownMediaItemIndex = if (mediaItem != null) newIndex else C.INDEX_UNSET
+
+                    val errorSkip = isErrorSkipPending
+                    isErrorSkipPending = false
+                    val externalDirection =
+                        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+                            consumeExternalSeekDirection()
+                        } else {
+                            externalSeekHint = null
+                            MusicSkipPolicy.SeekDirection.UNKNOWN
+                        }
+
                     // The Song/Video switch trading versions mid-song is still the same listen.
                     val versionSwap =
                         videoSwitch.consumeSwap(mediaItem?.mediaId) &&
                             reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
                     if (!versionSwap) {
-                        val userSkippedTransition =
-                            mediaItem != null &&
-                                reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
-                        finalizeListenSession(fromUserSkip = userSkippedTransition)
+                        val kind =
+                            when (reason) {
+                                Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> MusicSkipPolicy.TransitionKind.SEEK
+                                Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED -> MusicSkipPolicy.TransitionKind.PLAYLIST_CHANGED
+                                else -> MusicSkipPolicy.TransitionKind.AUTO_OR_REPEAT
+                            }
+                        val seekDir =
+                            if (kind == MusicSkipPolicy.TransitionKind.SEEK) {
+                                MusicSkipPolicy.resolveSeekDirection(
+                                    prevIndex = prevIndex,
+                                    newIndex = newIndex,
+                                    itemCount = itemCount,
+                                    repeatModeAll = repeatAll,
+                                    explicitDirection = externalDirection,
+                                )
+                            } else {
+                                MusicSkipPolicy.SeekDirection.UNKNOWN
+                            }
+                        finalizeListenSession(
+                            transitionKind = kind,
+                            seekDirection = seekDir,
+                            isErrorRecoverySkip = errorSkip,
+                        )
                         startListenSession(mediaItem?.mediaId)
                         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) failureStreak.reset()
                     }
@@ -663,10 +699,10 @@ class Media3MusicService : MediaLibraryService() {
                     widgetPublisher.publish(player)
                     if (playbackState == Player.STATE_ENDED) {
                         // ENDED: the queue ran out — no transition fires for the last track.
-                        finalizeListenSession()
+                        finalizeListenSession(transitionKind = MusicSkipPolicy.TransitionKind.AUTO_OR_REPEAT)
                     } else if (playbackState == Player.STATE_IDLE) {
-                        // IDLE: player.stop() from a dismiss/stop path — flag short early abandon as skip.
-                        finalizeListenSession(detectEarlyAbandon = true)
+                        // IDLE: player.stop() — only records skip if an explicit in-app forward skip is pending.
+                        finalizeListenSession(transitionKind = MusicSkipPolicy.TransitionKind.STOP_OR_IDLE)
                     }
                     if (playbackState == Player.STATE_ENDED) {
                         // Radio raced the queue end: append now and keep playing.
@@ -783,6 +819,7 @@ class Media3MusicService : MediaLibraryService() {
     // so relistens still count once each.
 
     private var learnMediaId: String? = null
+    private var learnRawMediaId: String? = null
     private var learnTrack: MusicTrack? = null
     private var learnGenre: String? = null
     private var learnFromVideoList = false
@@ -793,6 +830,20 @@ class Media3MusicService : MediaLibraryService() {
     private var learnAnnounced = false
     private var learnScrobbled = false
     private var learnHistoryRecorded = false
+    private var lastKnownMediaItemIndex = C.INDEX_UNSET
+
+    @Volatile
+    private var externalSeekHint: Pair<MusicSkipPolicy.SeekDirection, Long>? = null
+
+    @Volatile
+    private var isErrorSkipPending = false
+
+    private fun consumeExternalSeekDirection(): MusicSkipPolicy.SeekDirection {
+        val hint = externalSeekHint ?: return MusicSkipPolicy.SeekDirection.UNKNOWN
+        externalSeekHint = null
+        val elapsed = android.os.SystemClock.elapsedRealtime() - hint.second
+        return if (elapsed in 0L..2_000L) hint.first else MusicSkipPolicy.SeekDirection.UNKNOWN
+    }
     private var scrobbleCheck: Job? = null
     private var historyCheck: Job? = null
     private val historyWritesScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
@@ -924,6 +975,7 @@ class Media3MusicService : MediaLibraryService() {
     }
 
     private fun startListenSession(mediaId: String?) {
+        learnRawMediaId = mediaId
         learnMediaId = mediaId?.let(videoSwitch::listenId)
         // Pin the track now: by finalize time a new playlist may have replaced the
         // queue and the outgoing track would no longer resolve.
@@ -950,11 +1002,13 @@ class Media3MusicService : MediaLibraryService() {
     }
 
     private fun finalizeListenSession(
-        fromUserSkip: Boolean = false,
-        detectEarlyAbandon: Boolean = false,
+        transitionKind: MusicSkipPolicy.TransitionKind = MusicSkipPolicy.TransitionKind.AUTO_OR_REPEAT,
+        seekDirection: MusicSkipPolicy.SeekDirection = MusicSkipPolicy.SeekDirection.UNKNOWN,
+        isErrorRecoverySkip: Boolean = false,
     ) {
         closePlayingSegment()
         val mediaId = learnMediaId
+        val rawMediaId = learnRawMediaId
         val pinnedTrack = learnTrack
         val pinnedDurationMs = learnDurationMs
         val playedMs = learnPlayedMs
@@ -966,6 +1020,7 @@ class Media3MusicService : MediaLibraryService() {
         learnScrobbled = false
         learnHistoryRecorded = false
         learnMediaId = null
+        learnRawMediaId = null
         learnTrack = null
         learnGenre = null
         learnFromVideoList = false
@@ -975,6 +1030,16 @@ class Media3MusicService : MediaLibraryService() {
             Log.d(TAG, "listen finalize skipped: $mediaId is a video from a video list (#1657)")
             return
         }
+        val hasPendingForwardSkip =
+            io.github.aedev.flow.player.EnhancedMusicPlayerManager
+                .consumePendingForwardSkip(mediaId, rawMediaId)
+        val fromUserSkip =
+            MusicSkipPolicy.isUserForwardSkip(
+                kind = transitionKind,
+                hasPendingForwardSkip = hasPendingForwardSkip,
+                seekDirection = seekDirection,
+                isErrorRecoverySkip = isErrorRecoverySkip,
+            )
         val elapsedSinceStartMs = if (startedAtMs > 0L) System.currentTimeMillis() - startedAtMs else 0L
         val earlyBufferSkip = fromUserSkip && playedMs <= 0L && elapsedSinceStartMs in 350L..30_000L
         if (mediaId.isNullOrBlank() || (playedMs <= 0L && !earlyBufferSkip)) {
@@ -989,10 +1054,12 @@ class Media3MusicService : MediaLibraryService() {
         }
         val durationMs = if (track.duration > 0) track.duration.toLong() * 1000 else pinnedDurationMs
         val isGenuineEarlyQueueSkip =
-            fromUserSkip &&
-                !alreadyHistory &&
-                playedMs >= 2_500L &&
-                (durationMs <= 0L || playedMs < durationMs * 0.25)
+            MusicSkipPolicy.shouldRecordSkip(
+                isUserForwardSkip = fromUserSkip,
+                alreadyHistory = alreadyHistory,
+                playedMs = playedMs,
+                durationMs = durationMs,
+            )
         if (isGenuineEarlyQueueSkip) {
             val skipFraction = if (durationMs > 0L) (playedMs.toDouble() / durationMs).coerceIn(0.0, 1.0) else 0.0
             val skippedLang = musicDetectLanguage(track.title, track.artist)
@@ -1160,18 +1227,21 @@ class Media3MusicService : MediaLibraryService() {
         when {
             // Shuffle order only matters from where we stand, so hand the skip to the player.
             index == player.currentMediaItemIndex && player.hasNextMediaItem() -> {
+                isErrorSkipPending = true
                 player.seekToNextMediaItem()
                 player.prepare()
                 player.play()
             }
 
             index != MusicQueuePlanner.INDEX_UNSET && index + 1 < player.mediaItemCount -> {
+                isErrorSkipPending = true
                 player.seekTo(index + 1, 0L)
                 player.prepare()
                 player.play()
             }
 
             player.repeatMode == Player.REPEAT_MODE_ALL && player.mediaItemCount > 0 -> {
+                isErrorSkipPending = true
                 player.seekTo(0, 0L)
                 player.prepare()
                 player.play()
@@ -1529,7 +1599,34 @@ class Media3MusicService : MediaLibraryService() {
 
     /** The session's player: a resume from a controller turns offload back on before playback starts. */
     private fun sessionPlayer(): Player =
-        SessionPlayer(player, { mediaLibrarySession.controllerForCurrentRequest }) {
+        SessionPlayer(
+            player = player,
+            requester = { mediaLibrarySession.controllerForCurrentRequest },
+            onSeekCommand = { seekCommand, mediaItemIndex, currentIndex ->
+                externalSeekHint =
+                    when (seekCommand) {
+                        Player.COMMAND_SEEK_TO_NEXT,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        -> MusicSkipPolicy.SeekDirection.FORWARD to android.os.SystemClock.elapsedRealtime()
+
+                        Player.COMMAND_SEEK_TO_PREVIOUS,
+                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                        -> MusicSkipPolicy.SeekDirection.BACKWARD to android.os.SystemClock.elapsedRealtime()
+
+                        Player.COMMAND_SEEK_TO_MEDIA_ITEM -> {
+                            val dir =
+                                when {
+                                    currentIndex >= 0 && mediaItemIndex > currentIndex -> MusicSkipPolicy.SeekDirection.FORWARD
+                                    currentIndex >= 0 && mediaItemIndex < currentIndex -> MusicSkipPolicy.SeekDirection.BACKWARD
+                                    else -> MusicSkipPolicy.SeekDirection.UNKNOWN
+                                }
+                            dir to android.os.SystemClock.elapsedRealtime()
+                        }
+
+                        else -> null
+                    }
+            },
+        ) {
             updateOffload { it.copy(pausedLong = false) }
         }.also { it.follow(lifecycleScope) }
 
@@ -1573,7 +1670,7 @@ class Media3MusicService : MediaLibraryService() {
     override fun onDestroy() {
         MusicServiceState.isRunning = false
         // Flush the in-flight listen session before the player goes away.
-        finalizeListenSession(detectEarlyAbandon = true)
+        finalizeListenSession(transitionKind = MusicSkipPolicy.TransitionKind.TEARDOWN)
 
         // Clear audio session ID so external processors know we're gone
         audioSessionAnnouncer?.detach()

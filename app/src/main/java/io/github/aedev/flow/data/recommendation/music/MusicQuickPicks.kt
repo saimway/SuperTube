@@ -36,6 +36,20 @@ object MusicQuickPicks {
     const val DISCOVERY_MAX_PICKS = 2
 
     /**
+     * Charts garnish personalized Quick Picks, capped at [DISCOVERY_MAX_PICKS] once personal/artist
+     * lanes exist; on a cold start with empty or near-empty personal lanes, allow discovery to fill
+     * Quick Picks so it never drops below the minimum shelf threshold.
+     */
+    fun discoveryCapFor(personalLanes: List<List<MusicTrack>>): Int {
+        val personalCandidates = personalLanes.sumOf { it.size }
+        return when {
+            personalLanes.isEmpty() || personalCandidates == 0 -> TARGET
+            personalCandidates < 4 -> maxOf(DISCOVERY_MAX_PICKS, TARGET / 2)
+            else -> DISCOVERY_MAX_PICKS
+        }
+    }
+
+    /**
      * Shelf-wide cap per artist. Lanes overlap on a loved artist (their own lane,
      * related lanes, fans-also-like), which floods the shelf without this.
      */

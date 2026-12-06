@@ -10,18 +10,31 @@ import kotlinx.coroutines.sync.withLock
  * at hand, so load-more digs deeper into a subject that works instead of padding with weaker ones (#907).
  * Only pages that came back with videos are kept: a failed or empty search is asked again next time
  * instead of answering empty for half an hour (#1317).
+ *
+ * Cache keys and continuation tokens are partitioned by `(query, params)` so freshness-filtered
+ * searches (e.g. `UploadDate.THIS_MONTH` / `THIS_WEEK`) never collide with unfiltered searches.
  */
 internal class HomeSearchPages(
-    private val search: suspend (query: String, continuation: String?) -> Result<Pair<List<Video>, String?>>,
+    private val search: suspend (query: String, continuation: String?) -> Result<Pair<List<Video>, String?>> = { _, _ ->
+        Result.success(emptyList<Video>() to null)
+    },
     private val clock: () -> Long = System::currentTimeMillis,
+    private val searchWithParams: suspend (query: String, continuation: String?, params: String?) -> Result<Pair<List<Video>, String?>> = { q, c, _ ->
+        search(q, c)
+    },
 ) {
     private companion object {
         const val CACHE_TTL_MS = 30L * 60L * 1000L
-        const val CACHE_MAX = 20
+        const val CACHE_MAX = 40
 
         // A search proves itself with this many cards on Home before load-more asks for its next page.
         const val PRODUCTIVE_CARDS = 3
     }
+
+    private data class TokenKey(
+        val query: String,
+        val params: String?,
+    )
 
     private class Page(
         val videos: List<Video>,
@@ -35,42 +48,53 @@ internal class HomeSearchPages(
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Page>?) = size > CACHE_MAX
         }
 
-    // The continuation of the last page fetched for each query; spent when that page is fetched.
-    private val nextPage = LinkedHashMap<String, String>()
+    // The continuation of the last page fetched for each (query, params); spent when that page is fetched.
+    private val nextPage = LinkedHashMap<TokenKey, String>()
 
-    /** The first page of [query]; throws when the request failed. */
-    suspend fun firstPage(query: String): List<Video> = fetch(query, null)
+    /** The first page of [query] with optional InnerTube [params]; throws when the request failed. */
+    suspend fun firstPage(
+        query: String,
+        params: String? = null,
+    ): List<Video> = fetch(query, null, params)
 
-    suspend fun refreshPage(query: String): List<Video> {
-        val next = nextPageForQuery(query)
+    suspend fun refreshPage(
+        query: String,
+        params: String? = null,
+    ): List<Video> {
+        val next = nextPageForQuery(query, params)
         if (!next.isNullOrEmpty()) return next
-        mutex.withLock { pages.remove("$query\u0000") }
-        return fetch(query, null)
+        mutex.withLock { pages.remove(cacheKey(query, params, null)) }
+        return fetch(query, null, params)
     }
 
-    suspend fun nextPageForQuery(query: String): List<Video>? {
-        val token = mutex.withLock { nextPage.remove(query) } ?: return null
-        return fetch(query, token).takeIf { it.isNotEmpty() }
+    suspend fun nextPageForQuery(
+        query: String,
+        params: String? = null,
+    ): List<Video>? {
+        val key = TokenKey(query, params)
+        val token = mutex.withLock { nextPage.remove(key) } ?: return null
+        return fetch(query, token, params).takeIf { it.isNotEmpty() }
     }
 
     /** The next page of whichever search put the most cards in [origins], or null when none has proved itself or has one. */
     suspend fun nextPageOfProductive(origins: Map<String, HomeCardOrigin>): Pair<String, List<Video>>? {
-        val (query, token) =
+        val (key, token) =
             mutex.withLock {
                 val query = productiveQuery(origins) ?: return@withLock null
-                nextPage.remove(query)?.let { query to it }
+                val matchingKey = nextPage.keys.firstOrNull { it.query == query } ?: return@withLock null
+                nextPage.remove(matchingKey)?.let { matchingKey to it }
             } ?: return null
-        return query to fetch(query, token)
+        return key.query to fetch(key.query, token, key.params)
     }
 
     /** The next page of the search whose next page was kept longest, or null when none is left. */
     suspend fun nextPageOfAny(): Pair<String, List<Video>>? {
-        val (query, token) =
+        val (key, token) =
             mutex.withLock {
-                val query = nextPage.keys.firstOrNull() ?: return@withLock null
-                nextPage.remove(query)?.let { query to it }
+                val oldestKey = nextPage.keys.firstOrNull() ?: return@withLock null
+                nextPage.remove(oldestKey)?.let { oldestKey to it }
             } ?: return null
-        return query to fetch(query, token)
+        return key.query to fetch(key.query, token, key.params)
     }
 
     // Callers hold the mutex: it reads the kept next pages.
@@ -79,7 +103,7 @@ internal class HomeSearchPages(
             .filter { it.kind == HomeCardOrigin.Kind.SEARCH && it.detail != null }
             .groupingBy { it.detail!! }
             .eachCount()
-            .filter { (query, cards) -> cards >= PRODUCTIVE_CARDS && query in nextPage }
+            .filter { (query, cards) -> cards >= PRODUCTIVE_CARDS && nextPage.keys.any { it.query == query } }
             .maxByOrNull { it.value }
             ?.key
 
@@ -99,31 +123,38 @@ internal class HomeSearchPages(
             nextPage.clear()
         }
 
+    private fun cacheKey(
+        query: String,
+        params: String?,
+        continuation: String?,
+    ): String = "$query\u0000${params.orEmpty()}\u0000${continuation.orEmpty()}"
+
     private suspend fun fetch(
         query: String,
         continuation: String?,
+        params: String?,
     ): List<Video> {
-        val key = "$query\u0000${continuation.orEmpty()}"
+        val key = cacheKey(query, params, continuation)
         val now = clock()
         mutex.withLock { pages[key]?.takeIf { now - it.at < CACHE_TTL_MS } }?.let { cached ->
-            remember(query, cached.next)
+            remember(TokenKey(query, params), cached.next)
             return cached.videos
         }
         val (videos, next) =
-            search(query, continuation).getOrElse { error ->
+            searchWithParams(query, continuation, params).getOrElse { error ->
                 // The next page was spent on this request; keep it for another try.
-                if (continuation != null) remember(query, continuation)
+                if (continuation != null) remember(TokenKey(query, params), continuation)
                 throw error
             }
         if (videos.isNotEmpty()) mutex.withLock { pages[key] = Page(videos, next, now) }
-        remember(query, next)
+        remember(TokenKey(query, params), next)
         return videos
     }
 
     private suspend fun remember(
-        query: String,
+        key: TokenKey,
         next: String?,
     ) = mutex.withLock {
-        if (next.isNullOrBlank()) nextPage.remove(query) else nextPage[query] = next
+        if (next.isNullOrBlank()) nextPage.remove(key) else nextPage[key] = next
     }
 }
