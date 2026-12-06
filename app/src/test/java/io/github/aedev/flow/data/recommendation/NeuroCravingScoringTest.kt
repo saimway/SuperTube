@@ -88,4 +88,17 @@ class NeuroCravingScoringTest {
         assertThat(NeuroScoring.hasActiveTopicRejection("phonk mix", rejections, now)).isTrue()
         assertThat(NeuroScoring.hasActiveTopicRejection("classical music", rejections, now)).isFalse()
     }
+
+    @Test
+    fun `craving boost matches whole tokens without substring false positives`() {
+        val intent = SessionIntent(activeCravingTopic = "art", cravingIntensity = 1.0f)
+        val exactMatch = ContentVector(topics = mapOf("art" to 0.8))
+        val multiWordMatch = ContentVector(topics = mapOf("digital art" to 0.8))
+        val falseSubstring = ContentVector(topics = mapOf("cartoon" to 0.9, "party" to 0.9, "startup" to 0.9))
+
+        assertThat(NeuroScoring.calculateCravingBoost(exactMatch, intent)).isGreaterThan(0.0)
+        assertThat(NeuroScoring.calculateCravingBoost(multiWordMatch, intent)).isGreaterThan(0.0)
+        assertThat(NeuroScoring.calculateCravingBoost(falseSubstring, intent)).isEqualTo(0.0)
+        assertThat(NeuroScoring.calculateTopicStoppingBoost(falseSubstring, intent)).isEqualTo(0.0)
+    }
 }

@@ -177,7 +177,7 @@ fun MusicTrack.isSameSongOrVariant(candidate: MusicTrack): Boolean {
     return musicIsVariantVersion(title) || musicIsVariantVersion(candidate.title)
 }
 
-private class PreparedCanonicalTrack(
+internal class PreparedCanonicalTrack(
     val track: MusicTrack,
     val artistKeys: Set<String>,
     val foldedTitle: String,
@@ -194,7 +194,7 @@ private class PreparedCanonicalTrack(
         }
 }
 
-private fun MusicTrack.prepareCanonical(): PreparedCanonicalTrack {
+internal fun MusicTrack.prepareCanonical(): PreparedCanonicalTrack {
     val allArtists = allArtistNames()
     val artistKeys = allArtists.map(::musicArtistKey).filterTo(LinkedHashSet()) { it.isNotEmpty() }
     val foldedTitle = title.foldForSearch()
@@ -216,7 +216,7 @@ private fun MusicTrack.prepareCanonical(): PreparedCanonicalTrack {
     )
 }
 
-private fun isSameSongOrVariantPrepared(
+internal fun isSameSongOrVariantPrepared(
     a: PreparedCanonicalTrack,
     b: PreparedCanonicalTrack,
 ): Boolean {
@@ -251,7 +251,7 @@ private fun isSameSongOrVariantPrepared(
                 a.foldedTitle.substringAfter(" - ", "").let {
                     if (it.isNotEmpty()) musicCanonicalTitleKey(it, combinedArtists) else ""
                 }
-            keyA == keyB || (dashA.isNotEmpty() && dashA == keyA) || (dashB.isNotEmpty() && dashB == keyA)
+            keyA == keyB || (dashA.isNotEmpty() && dashA == keyA) || (dashB.isNotEmpty() && dashB == keyB)
         } else {
             false
         }

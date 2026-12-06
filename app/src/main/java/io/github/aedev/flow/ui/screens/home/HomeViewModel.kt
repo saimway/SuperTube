@@ -598,12 +598,8 @@ class HomeViewModel
                         searchPages.reset()
                         // A refresh restarts the discovery tree at its roots (broad pass);
                         // load-more regenerations then dig deeper per cluster.
-                        val generatedQueries = FlowNeuroEngine.generateDiscoveryQueries(resetDepth = true)
-                        if (forceRefresh && generatedQueries.size > 3) {
-                            discoveryQueries.addAll(generatedQueries.shuffled())
-                        } else {
-                            discoveryQueries.addAll(generatedQueries)
-                        }
+                        // generateDiscoveryQueries already shuffles within confidence tiers and pins any active craving at index 0.
+                        discoveryQueries.addAll(FlowNeuroEngine.generateDiscoveryQueries(resetDepth = true))
                         currentQueryIndex = 0
 
                         val subScope = subscriptionScope()
@@ -715,9 +711,8 @@ class HomeViewModel
                         val neighbours =
                             runCatching {
                                 val followed =
-                                    subscriptionRepository.getAllSubscriptions().first().associate {
-                                        it.channelId to
-                                            it.channelName
+                                    allSubscriptions.associate {
+                                        it.channelId to it.channelName
                                     }
                                 neighbourChannels.neighbours(followed, now)
                             }.getOrDefault(emptyList())
@@ -1577,12 +1572,19 @@ class HomeViewModel
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
                 val starterVideos =
                     try {
+                        val exclusions = feedExclusions()
                         val queries = NeuroDiscovery.STARTER_QUERIES.shuffled().take(3)
-                        queries.flatMap { query ->
-                            runCatching {
-                                withTimeoutOrNull(SEARCH_TIMEOUT_MS) { searchPages.firstPage(query) }
-                            }.getOrNull().orEmpty()
-                        }.distinctBy { it.id }.filterValid().filterWatched(watchedVideoIds.value)
+                        queries
+                            .flatMap { query ->
+                                runCatching {
+                                    withTimeoutOrNull(SEARCH_TIMEOUT_MS) { searchPages.firstPage(query) }
+                                }.getOrNull().orEmpty()
+                            }.distinctBy { it.id }
+                            .filterValid()
+                            .filterWatched(watchedVideoIds.value)
+                            .filterNot(exclusions::hidesFromRecommendations)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         emptyList()
                     }
@@ -1952,6 +1954,8 @@ class HomeViewModel
                             )
                         }
                         Log.d(TAG, "Saved-interest enrichment: +${enriched.size} from ${seeds.size} seeds")
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.d(TAG, "Saved-interest enrichment failed: ${e.message}")
                     }

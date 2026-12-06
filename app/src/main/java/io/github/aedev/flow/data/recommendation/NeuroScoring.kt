@@ -637,20 +637,24 @@ internal object NeuroScoring {
         now: Long,
     ): Double {
         if (video.channelId.isBlank() || watchHistory.isEmpty()) return 0.0
-        recordVideoChannel(video.id, video.channelId)
+        if (watchHistory.containsKey(video.id)) {
+            recordVideoChannel(video.id, video.channelId)
+        }
 
         val sevenDaysMs = 7L * 24 * 3600 * 1000L
         var maxCompletion = 0f
         var matchCount = 0
 
-        for ((vId, entry) in watchHistory) {
-            val chId = videoChannelLookup[vId]
-            if (chId == video.channelId) {
-                val isRecent = entry.timestamp <= 0L || (now - entry.timestamp) in 0L..sevenDaysMs
-                if (isRecent && entry.percentWatched >= 0.50f) {
-                    matchCount++
-                    if (entry.percentWatched > maxCompletion) {
-                        maxCompletion = entry.percentWatched
+        synchronized(videoChannelLock) {
+            for ((vId, entry) in watchHistory) {
+                val chId = videoChannelLookup[vId]
+                if (chId == video.channelId) {
+                    val isRecent = entry.timestamp <= 0L || (now - entry.timestamp) in 0L..sevenDaysMs
+                    if (isRecent && entry.percentWatched >= 0.50f) {
+                        matchCount++
+                        if (entry.percentWatched > maxCompletion) {
+                            maxCompletion = entry.percentWatched
+                        }
                     }
                 }
             }
@@ -782,15 +786,7 @@ internal object NeuroScoring {
         if (intensity <= 0f) return 0.0
 
         val baseCraving = stripDomainTag(cravingTopic).lowercase()
-        var bestMatchWeight = 0.0
-        for ((topic, weight) in videoVector.topics) {
-            val base = stripDomainTag(topic).lowercase()
-            if (base == baseCraving || base.contains(baseCraving) || baseCraving.contains(base)) {
-                if (weight > bestMatchWeight) {
-                    bestMatchWeight = weight
-                }
-            }
-        }
+        val bestMatchWeight = bestCravingTopicMatchWeight(videoVector, baseCraving)
         if (bestMatchWeight < 0.20) return 0.0
 
         val rawBoost = bestMatchWeight * intensity.toDouble() * CRAVING_BOOST_MAX
@@ -829,19 +825,50 @@ internal object NeuroScoring {
         if (intensity <= 0f) return 0.0
 
         val baseCraving = stripDomainTag(cravingTopic).lowercase()
-        var bestMatchWeight = 0.0
-        for ((topic, weight) in videoVector.topics) {
-            val base = stripDomainTag(topic).lowercase()
-            if (base == baseCraving || base.contains(baseCraving) || baseCraving.contains(base)) {
-                if (weight > bestMatchWeight) {
-                    bestMatchWeight = weight
-                }
-            }
-        }
+        val bestMatchWeight = bestCravingTopicMatchWeight(videoVector, baseCraving)
         if (bestMatchWeight < 0.15) return 0.0
 
         val rawBoost = bestMatchWeight * intensity.toDouble() * TOPIC_STOPPING_BOOST_MAX
         return rawBoost.coerceIn(0.0, TOPIC_STOPPING_BOOST_MAX)
+    }
+
+    /** Highest candidate topic weight matching [baseCraving] on whole-word boundaries (no raw substring collisions). */
+    private fun bestCravingTopicMatchWeight(
+        videoVector: ContentVector,
+        baseCraving: String,
+    ): Double {
+        if (baseCraving.isEmpty()) return 0.0
+        var best = 0.0
+        for ((topic, weight) in videoVector.topics) {
+            val base = stripDomainTag(topic).lowercase()
+            if (topicsMatchByToken(base, baseCraving) && weight > best) {
+                best = weight
+            }
+        }
+        return best
+    }
+
+    private fun topicsMatchByToken(
+        a: String,
+        b: String,
+    ): Boolean = a == b || containsBoundedTerm(a, b) || containsBoundedTerm(b, a)
+
+    private fun containsBoundedTerm(
+        text: String,
+        term: String,
+    ): Boolean {
+        if (term.isEmpty() || term.length > text.length) return false
+        var startIndex = 0
+        while (startIndex <= text.length - term.length) {
+            val idx = text.indexOf(term, startIndex)
+            if (idx < 0) return false
+            val beforeOk = idx == 0 || !Character.isLetterOrDigit(text[idx - 1])
+            val end = idx + term.length
+            val afterOk = end == text.length || !Character.isLetterOrDigit(text[end])
+            if (beforeOk && afterOk) return true
+            startIndex = idx + 1
+        }
+        return false
     }
 
     /**
@@ -1579,7 +1606,6 @@ internal object NeuroScoring {
         totalScore += calculateChannelSignal(video, brain, p.userSubs)
 
         // Positive watch history signal: channel affinity from completed watches (precomputed O(1))
-        recordVideoChannel(video.id, video.channelId)
         totalScore += p.watchHistoryChannelBoosts[video.channelId] ?: 0.0
 
         totalScore += (p.coWatchPrior[video.channelId] ?: 0.0) * FlowNeuroEngine.COWATCH_MAX_PRIOR
@@ -1744,22 +1770,32 @@ internal object NeuroScoring {
             trace.phases[scored.video.id] = phase
             if (isUnrelated(scored)) trace.unrelated += scored.video.id
         }
-        val finalPlaylist = mutableListOf<Video>()
-        val channelWindow = mutableListOf<String>()
-        val topicWindow = mutableListOf<String>()
+        val finalPlaylist = ArrayList<Video>(candidates.size)
+        val phase1Channels = HashSet<String>(DIVERSITY_PHASE1_TARGET * 2)
+        val topicWindow = ArrayList<String>(candidates.size)
+        val topicWindowCounts = HashMap<String, Int>()
         val tokenCache = HashMap<String, Set<String>>(candidates.size * 2)
 
         candidates.sortByDescending { it.score }
 
-        val uniqueTopics =
-            candidates
-                .mapNotNull {
-                    it.vector.topics
-                        .maxByOrNull { e -> e.value }
-                        ?.key
-                        ?.let { k -> stripDomainTag(k) }
-                }.distinct()
-        val topicDiversity = uniqueTopics.size
+        val topicMass = HashMap<String, Double>()
+        val uniqueTopicSet = HashSet<String>()
+        for (candidate in candidates) {
+            var bestTopic: String? = null
+            var bestWeight = Double.NEGATIVE_INFINITY
+            for ((k, v) in candidate.vector.topics) {
+                val base = stripDomainTag(k)
+                if (v > bestWeight) {
+                    bestWeight = v
+                    bestTopic = base
+                }
+                if (profileTopTopics.isEmpty()) {
+                    topicMass[base] = (topicMass[base] ?: 0.0) + v
+                }
+            }
+            if (bestTopic != null) uniqueTopicSet.add(bestTopic)
+        }
+        val topicDiversity = uniqueTopicSet.size
 
         val maxPerTopic =
             when {
@@ -1780,11 +1816,7 @@ internal object NeuroScoring {
             if (profileTopTopics.isNotEmpty()) {
                 profileTopTopics
             } else {
-                candidates
-                    .flatMap { it.vector.topics.entries }
-                    .groupBy { stripDomainTag(it.key) }
-                    .mapValues { (_, entries) -> entries.sumOf { it.value } }
-                    .entries
+                topicMass.entries
                     .sortedByDescending { it.value }
                     .take(3)
                     .map { it.key }
@@ -1850,10 +1882,8 @@ internal object NeuroScoring {
             val current = candidates[i]
             val primaryTopic = primaryTopics[i]
 
-            val channelCount = channelWindow.count { it == current.video.channelId }
-            val topicCount = topicWindow.count { it == primaryTopic }
-
-            val isTitleSimilar = isTitleSimilarInRecentWindow(current.video.title, TITLE_SIMILARITY_STRICT)
+            val channelUnused = !phase1Channels.contains(current.video.channelId)
+            val topicCount = if (primaryTopic.isEmpty()) 0 else (topicWindowCounts[primaryTopic] ?: 0)
 
             val isNovelTopic =
                 primaryTopic.isNotEmpty() &&
@@ -1875,15 +1905,16 @@ internal object NeuroScoring {
 
             // A slot among the first is never a prize for being from a new channel alone: a video that
             // shares nothing with the viewer waits for the relaxed fill, after the ones that do (#907).
-            if (channelCount == 0 &&
-                !isUnrelated(current) &&
+            if (channelUnused &&
                 topicCount < effectiveTopicCap &&
-                !isTitleSimilar
+                !isUnrelated(current) &&
+                !isTitleSimilarInRecentWindow(current.video.title, TITLE_SIMILARITY_STRICT)
             ) {
                 finalPlaylist.add(current.video)
-                channelWindow.add(current.video.channelId)
+                phase1Channels.add(current.video.channelId)
                 if (primaryTopic.isNotEmpty()) {
                     topicWindow.add(primaryTopic)
+                    topicWindowCounts[primaryTopic] = topicCount + 1
                 }
                 if (qualifiesForExploration) explorationCount++
                 placed(current, if (qualifiesForExploration) DiversityPhase.EXPLORATION else DiversityPhase.STRICT)

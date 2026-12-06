@@ -6,6 +6,7 @@
 
 package io.github.aedev.flow.data.recommendation.music
 
+import io.github.aedev.flow.data.music.model.musicCanonicalTitleKey
 import java.time.ZoneId
 import kotlin.math.ln
 import kotlin.math.pow
@@ -349,8 +350,9 @@ internal object MusicBrainRanker {
         leadCooldownSlots: Int = 0,
     ): List<Int> {
         val identityKeys = Array(inputs.size) { inputs[it].identityKeys() }
-        val remaining = ArrayDeque(order)
+        val used = BooleanArray(order.size)
         val result = ArrayList<Int>(order.size)
+        var firstUnused = 0
         var lastArtistKeys: Set<String> =
             buildSet {
                 previousArtist?.takeIf { it.isNotEmpty() }?.let(::add)
@@ -363,26 +365,35 @@ internal object MusicBrainRanker {
             other: Set<String>,
         ): Boolean = keys.isNotEmpty() && other.isNotEmpty() && keys.any { it in other }
 
-        while (remaining.isNotEmpty()) {
+        while (result.size < order.size) {
+            while (firstUnused < order.size && used[firstUnused]) firstUnused++
+            if (firstUnused >= order.size) break
             val slot = result.size
             val avoidLead = slot < leadCooldownSlots && leadCooldownArtists.isNotEmpty()
             val avoidLast = run >= maxRun && lastArtistKeys.isNotEmpty()
-            var pos = 0
+            var pickPos = -1
             if (avoidLead || avoidLast) {
-                val bestAlt =
-                    remaining.indexOfFirst { idx ->
-                        val keys = identityKeys[idx]
-                        (!avoidLast || !overlaps(keys, lastArtistKeys)) &&
-                            (!avoidLead || !overlaps(keys, leadCooldownArtists))
+                var fallbackLastAlt = -1
+                for (p in firstUnused until order.size) {
+                    if (used[p]) continue
+                    val keys = identityKeys[order[p]]
+                    val notLast = !avoidLast || !overlaps(keys, lastArtistKeys)
+                    val notLead = !avoidLead || !overlaps(keys, leadCooldownArtists)
+                    if (notLast && notLead) {
+                        pickPos = p
+                        break
                     }
-                if (bestAlt >= 0) {
-                    pos = bestAlt
-                } else if (avoidLast) {
-                    val lastAlt = remaining.indexOfFirst { !overlaps(identityKeys[it], lastArtistKeys) }
-                    if (lastAlt >= 0) pos = lastAlt
+                    if (avoidLast && fallbackLastAlt < 0 && notLast) {
+                        fallbackLastAlt = p
+                    }
+                }
+                if (pickPos < 0 && fallbackLastAlt >= 0) {
+                    pickPos = fallbackLastAlt
                 }
             }
-            val idx = remaining.removeAt(pos)
+            if (pickPos < 0) pickPos = firstUnused
+            used[pickPos] = true
+            val idx = order[pickPos]
             val keys = identityKeys[idx]
             if (overlaps(keys, lastArtistKeys)) {
                 run += 1
@@ -409,7 +420,19 @@ internal object MusicBrainRanker {
             .asSequence()
             .filter { trackId ->
                 val meta = brain.trackMeta[trackId]
-                meta == null || !brain.isArtistBlocked(meta.artistKey)
+                val blockedOrDisliked =
+                    meta != null &&
+                        (
+                            brain.isArtistBlocked(meta.artistKey) ||
+                                isInDislikeCooldown(brain, meta.artistKey, nowMs)
+                        )
+                if (blockedOrDisliked) return@filter false
+                val canonical =
+                    meta?.let { m ->
+                        val titleKey = musicCanonicalTitleKey(m.title, listOfNotNull(m.artist.takeIf(String::isNotBlank)))
+                        MusicBrainLearn.canonicalSkipKey(titleKey, m.artistKey)
+                    }.orEmpty()
+                !MusicBrainLearn.isTrackInSkipCooldown(brain, trackId, canonical, nowMs)
             }.map { it to baseLevelActivation(brain, it, nowMs) }
             .filter { it.second > 0.0 }
             .sortedByDescending { it.second }

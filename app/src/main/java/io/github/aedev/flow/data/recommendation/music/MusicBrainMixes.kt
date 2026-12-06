@@ -42,7 +42,11 @@ internal object MusicBrainMixes {
             brain
                 .topArtists(MAX_CANDIDATE_ARTISTS)
                 .map { it.first }
-                .filter { it in artistsWithTracks && !brain.isArtistBlocked(it) }
+                .filter {
+                    it in artistsWithTracks &&
+                        !brain.isArtistBlocked(it) &&
+                        !MusicBrainRanker.isInDislikeCooldown(brain, it, nowMs)
+                }
 
         val assigned = HashSet<String>()
         val mixes = ArrayList<DailyMixSeed>()

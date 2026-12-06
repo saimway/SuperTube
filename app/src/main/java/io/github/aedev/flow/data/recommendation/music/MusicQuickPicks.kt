@@ -7,10 +7,12 @@
 package io.github.aedev.flow.data.recommendation.music
 
 import io.github.aedev.flow.data.music.model.MusicTrack
+import io.github.aedev.flow.data.music.model.PreparedCanonicalTrack
 import io.github.aedev.flow.data.music.model.artistIdentityKeys
-import io.github.aedev.flow.data.music.model.isSameSongOrVariant
+import io.github.aedev.flow.data.music.model.isSameSongOrVariantPrepared
 import io.github.aedev.flow.data.music.model.musicDetectLanguage
 import io.github.aedev.flow.data.music.model.musicIsFanEditVariant
+import io.github.aedev.flow.data.music.model.prepareCanonical
 
 /**
  * The Quick Picks lane model, ported from the desktop composer: several
@@ -94,6 +96,8 @@ object MusicQuickPicks {
         val picked = IntArray(lanes.size)
         val seen = HashSet(excludedIds)
         val artistCounts = HashMap<String, Int>()
+        val excludedPrepared = excludedTracks.map { it.prepareCanonical() }
+        val acceptedPrepared = ArrayList<PreparedCanonicalTrack>(limit)
         val result = ArrayList<MusicTrack>(limit)
         while (result.size < limit) {
             var progressed = false
@@ -104,6 +108,7 @@ object MusicQuickPicks {
                 val lane = lanes[i]
                 var cursor = cursors[i]
                 var pick: MusicTrack? = null
+                var pickPrepared: PreparedCanonicalTrack? = null
                 while (cursor < lane.size) {
                     val candidate = lane[cursor]
                     cursor++
@@ -114,8 +119,9 @@ object MusicQuickPicks {
                     ) {
                         continue
                     }
-                    if (excludedTracks.any { it.isSameSongOrVariant(candidate) } ||
-                        result.any { it.isSameSongOrVariant(candidate) }
+                    val candPrepared = candidate.prepareCanonical()
+                    if (excludedPrepared.any { isSameSongOrVariantPrepared(it, candPrepared) } ||
+                        acceptedPrepared.any { isSameSongOrVariantPrepared(it, candPrepared) }
                     ) {
                         continue
                     }
@@ -123,11 +129,13 @@ object MusicQuickPicks {
                     if (keys.any { (artistCounts[it] ?: 0) >= maxPerArtist }) continue
                     seen.add(candidate.videoId)
                     pick = candidate
+                    pickPrepared = candPrepared
                     break
                 }
                 cursors[i] = cursor
-                if (pick != null) {
+                if (pick != null && pickPrepared != null) {
                     result.add(pick)
+                    acceptedPrepared.add(pickPrepared)
                     picked[i]++
                     val keys = pick.artistIdentityKeys()
                     val nextCount = (keys.maxOfOrNull { artistCounts[it] ?: 0 } ?: 0) + 1

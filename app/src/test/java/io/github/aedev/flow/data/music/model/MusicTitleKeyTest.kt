@@ -96,4 +96,26 @@ class MusicTitleKeyTest {
         assertThat(musicDetectLanguage("Tum Hi Ho", "T-Series")).isEqualTo("hi")
         assertThat(musicDetectLanguage("Midnight City", "M83")).isNull()
     }
+
+    @Test
+    fun `dedupeCanonicalSongs collapses after-dash match against stripped combined-artist key`() {
+        val upload =
+            MusicTrack(
+                videoId = "dash1",
+                title = "MixTape - NightDrive Echoes",
+                artist = "Topic",
+                thumbnailUrl = "",
+                duration = 210,
+            )
+        val official =
+            MusicTrack(
+                videoId = "orig1",
+                title = "NightDrive Echoes (Slowed)",
+                artist = "NightDrive",
+                thumbnailUrl = "",
+                duration = 230,
+            )
+        val deduped = listOf(upload, official).dedupeCanonicalSongs()
+        assertThat(deduped.map { it.videoId }).containsExactly("orig1")
+    }
 }

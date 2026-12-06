@@ -99,6 +99,11 @@ internal class NeuroDiscovery(
         val allTopics = brain.interests.topics
         if (allTopics.isEmpty()) return emptyList()
 
+        // Precompute lemmatized catalog sets and active match counts once per call
+        // instead of re-tokenizing every category inside the per-topic loop.
+        val categoryTopicSets = topicCategories.map { cat -> cat.topics.mapTo(HashSet()) { tokenizer.keyOf(it) } }
+        val categoryMatches = BooleanArray(categoryTopicSets.size) { i -> categoryTopicSets[i].count { it in allTopics } >= 2 }
+
         return allTopics.entries
             .filter { isSubstantialTopic(it.key) }
             .map { (name, score) ->
@@ -110,12 +115,12 @@ internal class NeuroDiscovery(
                         else -> TopicMaturity.EMERGING
                     }
 
-                val categorySupport =
-                    topicCategories.count { cat ->
-                        val catTopics = cat.topics.map { tokenizer.keyOf(it) }
-                        catTopics.contains(name) &&
-                            catTopics.count { it in allTopics } >= 2
+                var categorySupport = 0
+                for (idx in categoryTopicSets.indices) {
+                    if (categoryMatches[idx] && name in categoryTopicSets[idx]) {
+                        categorySupport++
                     }
+                }
 
                 MatureTopic(
                     name = name,
@@ -620,13 +625,13 @@ internal class NeuroDiscovery(
         // Step 3: Generate queries — every strategy is interest-rooted
         val queries = mutableListOf<DiscoveryQuery>()
 
-        addDirectQueries(queries, selection, brain, isMatureBrain, depth)
+        addDirectQueries(queries, selection, brain, isMatureBrain, depth, now)
         addCombinationQueries(queries, selection, brain, isMatureBrain, now)
         addAffinityQueries(queries, brain)
         addTimeContextQueries(queries, brain, bucket, selection, now)
         addChannelQueries(queries, brain, now)
-        addFreshQueries(queries, selection, currentYear, brain, isMatureBrain)
-        if (!forShorts) addFormatQueries(queries, selection, brain, persona, isMatureBrain)
+        addFreshQueries(queries, selection, currentYear, brain, isMatureBrain, now)
+        if (!forShorts) addFormatQueries(queries, selection, brain, persona, isMatureBrain, now)
         addExplorationQueries(queries, brain, now)
         if (isMatureBrain) addPreferredTopicAnchors(queries, brain, now)
         if (forShorts && brain.shortsVector.topics.isNotEmpty()) {
@@ -674,7 +679,8 @@ internal class NeuroDiscovery(
             val sanitized = sanitizeQuery(NeuroDisplayForms.searchText(brain.displayForms, naturalQuery))
             if (sanitized != null &&
                 !isBlockedTopicTerm(sanitized, blocked) &&
-                !NeuroScoring.hasActiveTopicRejection(cleanTopic, brain.rejectionPatterns, now)
+                !NeuroScoring.hasActiveTopicRejection(cleanTopic, brain.rejectionPatterns, now) &&
+                !NeuroScoring.hasActiveTopicRejection(sanitized, brain.rejectionPatterns, now)
             ) {
                 val cravingQuery =
                     DiscoveryQuery(
@@ -703,13 +709,14 @@ internal class NeuroDiscovery(
         brain: UserBrain,
         isMatureBrain: Boolean,
         depth: Int,
+        now: Long = System.currentTimeMillis(),
     ) {
         // EVERY served cluster contributes one direct query per feed — that is the
         // whole point of a multi-interest feed. Depth > 0 digs the cluster's branch
         // ("android" → "android machine learning") instead of repeating the anchor.
         selection.choices.forEachIndexed { index, choice ->
             val topic = choice.topic
-            if (!isDiscoveryEligible(topic, brain, isMatureBrain)) return@forEachIndexed
+            if (!isDiscoveryEligible(topic, brain, isMatureBrain, now)) return@forEachIndexed
 
             val anchorBase = NeuroScoring.stripDomainTag(topic.name)
             val query =
@@ -963,7 +970,7 @@ internal class NeuroDiscovery(
                     .filter { topic ->
                         val stripped = NeuroScoring.stripDomainTag(topic)
                         isSubstantialTopic(topic) &&
-                            hasDiscoveryEvidence(topic, brain) &&
+                            hasDiscoveryEvidence(topic, brain, now) &&
                             !isBlockedTopicTerm(stripped, blocked) &&
                             !NeuroScoring.hasActiveTopicRejection(stripped, brain.rejectionPatterns, now)
                     }.map { NeuroScoring.stripDomainTag(it) }
@@ -982,16 +989,22 @@ internal class NeuroDiscovery(
             }
         }
 
-        // Top niche across all channels
+        // Top niche across healthy (non-blocked, non-suppressed, non-disliked) channels
+        val suppressionCutoff = now - (FlowNeuroEngine.CHANNEL_SUPPRESSION_DAYS * 86_400_000L)
         val topNiche =
-            brain.channelTopicProfiles.values
-                .flatMap { it.entries }
-                .groupBy { it.key }
-                .mapValues { (_, entries) -> entries.sumOf { it.value } }
+            brain.channelTopicProfiles.entries
+                .asSequence()
+                .filter { (channelId, _) ->
+                    channelId !in brain.blockedChannels &&
+                        (brain.suppressedChannels[channelId] ?: 0L) <= suppressionCutoff &&
+                        (brain.channelScores[channelId] ?: 0.5) >= 0.4
+                }.flatMap { it.value.entries.asSequence() }
+                .groupBy({ it.key }, { it.value })
+                .mapValues { (_, values) -> values.sum() }
                 .filter { (topic, _) ->
                     val stripped = NeuroScoring.stripDomainTag(topic)
                     isSubstantialTopic(topic) &&
-                        hasDiscoveryEvidence(topic, brain) &&
+                        hasDiscoveryEvidence(topic, brain, now) &&
                         !isBlockedTopicTerm(stripped, blocked) &&
                         !NeuroScoring.hasActiveTopicRejection(stripped, brain.rejectionPatterns, now)
                 }.maxByOrNull { it.value }
@@ -1020,11 +1033,12 @@ internal class NeuroDiscovery(
         currentYear: Int,
         brain: UserBrain,
         isMatureBrain: Boolean,
+        now: Long = System.currentTimeMillis(),
     ) {
         val established =
             selection
                 .allTopics()
-                .filter { it.maturityLevel >= TopicMaturity.ESTABLISHED && isDiscoveryEligible(it, brain, isMatureBrain) }
+                .filter { it.maturityLevel >= TopicMaturity.ESTABLISHED && isDiscoveryEligible(it, brain, isMatureBrain, now) }
                 .take(2)
 
         established.forEachIndexed { index, topic ->
@@ -1062,8 +1076,9 @@ internal class NeuroDiscovery(
         brain: UserBrain,
         persona: FlowPersona,
         isMatureBrain: Boolean,
+        now: Long = System.currentTimeMillis(),
     ) {
-        val primary = selection.primary.firstOrNull { isDiscoveryEligible(it, brain, isMatureBrain) } ?: return
+        val primary = selection.primary.firstOrNull { isDiscoveryEligible(it, brain, isMatureBrain, now) } ?: return
         val v = brain.globalVector
 
         // The format the viewer actually watches, once there is one; until then a guess from length.
@@ -1094,9 +1109,10 @@ internal class NeuroDiscovery(
                 } // No clear preference — skip format queries
             }
 
+        val baseName = buildNaturalQuery(primary.name, brain)
         queries.add(
             DiscoveryQuery(
-                "${primary.name} $formatWord",
+                "$baseName $formatWord",
                 QueryStrategy.FORMAT_DRIVEN,
                 0.55,
                 "Format: ${primary.name} $formatWord",
@@ -1484,16 +1500,14 @@ internal class NeuroDiscovery(
         // Phase 0: cluster coverage is the FIRST guarantee — every served cluster's
         // best query makes the cut before any strategy or confidence balancing.
         // This is what puts mma + android + anime in the SAME feed.
-        deduped
-            .filter { it.clusterKey != null }
-            .groupBy { it.clusterKey }
-            .forEach { (_, clusterQueries) ->
-                val best = clusterQueries.maxByOrNull { it.confidence } ?: return@forEach
-                if (best !in balanced) {
-                    balanced.add(best)
-                    extractTopicRoot(best.query)?.let { topicsCovered.add(it) }
-                }
+        for ((_, clusterQueries) in deduped.filter { it.clusterKey != null }.groupBy { it.clusterKey }) {
+            if (balanced.size >= maxQueries) break
+            val best = clusterQueries.maxByOrNull { it.confidence } ?: continue
+            if (best !in balanced) {
+                balanced.add(best)
+                extractTopicRoot(best.query)?.let { topicsCovered.add(it) }
             }
+        }
 
         // Phase 1: Ensure strategy diversity (1 per strategy)
         val strategyPriority =
@@ -1508,21 +1522,22 @@ internal class NeuroDiscovery(
             )
 
         val byStrategy = deduped.groupBy { it.strategy }
-        strategyPriority.forEach { strategy ->
-            byStrategy[strategy]?.firstOrNull { it !in balanced }?.let { best ->
-                if (balanced.none { it.strategy == strategy }) {
-                    balanced.add(best)
-                    extractTopicRoot(best.query)?.let {
-                        topicsCovered.add(it)
-                    }
+        for (strategy in strategyPriority) {
+            if (balanced.size >= maxQueries) break
+            val best = byStrategy[strategy]?.firstOrNull { it !in balanced } ?: continue
+            if (balanced.none { it.strategy == strategy }) {
+                balanced.add(best)
+                extractTopicRoot(best.query)?.let {
+                    topicsCovered.add(it)
                 }
             }
         }
 
         // Phase 2: Fill topic diversity gaps
-        if (topicsCovered.size < minDistinctTopics) {
+        if (topicsCovered.size < minDistinctTopics && balanced.size < maxQueries) {
             val remaining = deduped.filter { it !in balanced }
             for (query in remaining) {
+                if (balanced.size >= maxQueries) break
                 val topicRoot = extractTopicRoot(query.query)
                 if (topicRoot != null && topicRoot !in topicsCovered) {
                     balanced.add(query)

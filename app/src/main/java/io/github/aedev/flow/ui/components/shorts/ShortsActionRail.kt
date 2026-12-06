@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -181,11 +180,12 @@ private fun ShortsSoundDisc(
 @Composable
 private fun spinningDiscModifier(): Modifier {
     val transition = rememberInfiniteTransition(label = "album_spin")
-    val rotation by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(DISC_SPIN_MS, easing = LinearEasing), RepeatMode.Restart),
-        label = "album_rotation",
-    )
-    return Modifier.graphicsLayer { rotationZ = rotation }
+    val rotationState =
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(DISC_SPIN_MS, easing = LinearEasing), RepeatMode.Restart),
+            label = "album_rotation",
+        )
+    return Modifier.graphicsLayer { rotationZ = rotationState.value }
 }

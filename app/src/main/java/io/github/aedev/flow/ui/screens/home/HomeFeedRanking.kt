@@ -2,6 +2,8 @@ package io.github.aedev.flow.ui.screens.home
 
 import io.github.aedev.flow.data.model.Video
 import io.github.aedev.flow.data.recommendation.FlowPersona
+import io.github.aedev.flow.data.recommendation.NeuroScoring
+import io.github.aedev.flow.data.recommendation.NeuroVectorMath
 import io.github.aedev.flow.data.recommendation.UserBrain
 import kotlinx.coroutines.flow.map
 
@@ -49,9 +51,26 @@ internal fun feedTasteProfile(
             else -> DURATION_COMFORT_DEFAULT_SEC
         }
     val affinity =
-        (brain.topicAffinities.filterValues { it > 0.0 }.keys + brain.preferredTopics)
-            .mapNotNull { it.lowercase().takeIf(String::isNotBlank) }
-            .toSet()
+        buildSet {
+            for ((pairKey, weight) in brain.topicAffinities) {
+                if (weight > 0.0) {
+                    for (part in pairKey.split('|')) {
+                        val clean = NeuroScoring.stripDomainTag(part).lowercase()
+                        if (clean.length >= 2) add(clean)
+                    }
+                }
+            }
+            for ((topic, weight) in brain.globalVector.topics) {
+                if (weight >= NeuroVectorMath.ESTABLISHED_TOPIC_THRESHOLD) {
+                    val clean = NeuroScoring.stripDomainTag(topic).lowercase()
+                    if (clean.length >= 2) add(clean)
+                }
+            }
+            for (preferred in brain.preferredTopics) {
+                val clean = NeuroScoring.stripDomainTag(preferred).lowercase()
+                if (clean.isNotBlank()) add(clean)
+            }
+        }
     return FeedTasteProfile(comfort, affinity)
 }
 
@@ -142,17 +161,28 @@ internal fun spaceByChannel(
     gap: Int = 1,
     seedRecent: List<String> = emptyList(),
 ): List<Video> {
-    if (videos.size < 2) return videos
-    val remaining = videos.toMutableList()
+    if (videos.size < 2 || gap <= 0) return videos
+    val used = BooleanArray(videos.size)
     val out = ArrayList<Video>(videos.size)
-    val recent = ArrayDeque<String>()
+    val recent = ArrayDeque<String>(gap)
     seedRecent.takeLast(gap).forEach { recent.addLast(it) }
-    while (remaining.isNotEmpty()) {
-        val idx =
-            remaining
-                .indexOfFirst { it.channelId.isBlank() || it.channelId !in recent }
-                .let { if (it < 0) 0 else it }
-        val pick = remaining.removeAt(idx)
+    var firstUnused = 0
+    while (out.size < videos.size) {
+        while (firstUnused < videos.size && used[firstUnused]) firstUnused++
+        if (firstUnused >= videos.size) break
+        var pickIdx = -1
+        for (i in firstUnused until videos.size) {
+            if (!used[i]) {
+                val ch = videos[i].channelId
+                if (ch.isBlank() || ch !in recent) {
+                    pickIdx = i
+                    break
+                }
+            }
+        }
+        if (pickIdx < 0) pickIdx = firstUnused
+        used[pickIdx] = true
+        val pick = videos[pickIdx]
         out.add(pick)
         if (pick.channelId.isNotBlank()) {
             recent.addLast(pick.channelId)

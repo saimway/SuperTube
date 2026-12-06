@@ -6,7 +6,6 @@
 
 package io.github.aedev.flow.data.recommendation
 
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -242,17 +241,40 @@ internal object NeuroLanguages {
         text: String,
         channelName: String = "",
     ): Pair<String?, String?> {
-        val detectedOnText = detectText(text)
+        val foldedTitle = NeuroText.fold(text)
+        val titleWords = NeuroText.words(foldedTitle)
+        val detectedOnText = detect(titleWords)
         val combined = if (channelName.isBlank()) text else "$text\n$channelName"
         detectMixedRegionalScript(combined)?.let { return detectedOnText to it }
-        val detectedOnCombined = if (channelName.isBlank()) detectedOnText else detectText(combined)
+
+        val foldedCombined: String
+        val words: List<String>
+        val detectedOnCombined: String?
+        if (channelName.isBlank()) {
+            foldedCombined = foldedTitle
+            words = titleWords
+            detectedOnCombined = detectedOnText
+        } else {
+            val foldedChannel = NeuroText.fold(channelName)
+            val channelWords = NeuroText.words(foldedChannel)
+            foldedCombined =
+                when {
+                    foldedTitle.isEmpty() -> foldedChannel
+                    foldedChannel.isEmpty() -> foldedTitle
+                    else -> "$foldedTitle\n$foldedChannel"
+                }
+            words =
+                when {
+                    titleWords.isEmpty() -> channelWords
+                    channelWords.isEmpty() -> titleWords
+                    else -> titleWords + channelWords
+                }
+            detectedOnCombined = detect(words)
+        }
         if (detectedOnCombined != null) return detectedOnText to detectedOnCombined
 
-        val foldedText = NeuroText.fold(combined).lowercase(Locale.ROOT)
-        if (BanglaChannelSignatures.any { it in foldedText }) return detectedOnText to "bn"
-        if (IndicChannelSignatures.any { it in foldedText }) return detectedOnText to "hi"
-
-        val words = NeuroText.words(foldedText)
+        if (BanglaChannelSignatures.any { it in foldedCombined }) return detectedOnText to "bn"
+        if (IndicChannelSignatures.any { it in foldedCombined }) return detectedOnText to "hi"
         if (words.isEmpty()) return detectedOnText to null
 
         var banglaPrimary = 0
@@ -344,13 +366,22 @@ internal object NeuroLanguages {
     fun forgiveLanguage(
         penalties: Map<String, RejectionSignal>,
         language: String?,
+        now: Long = 0L,
     ): Map<String, RejectionSignal> {
         if (language.isNullOrBlank() || language !in penalties) return penalties
         val existing = penalties.getValue(language)
-        return if (existing.count <= 1) {
+        val effectiveCount =
+            if (now > 0L && existing.lastRejectedAt > 0L && now >= existing.lastRejectedAt) {
+                effectiveLanguagePenalty(existing, now).roundToInt()
+            } else {
+                existing.count
+            }
+        val nextCount = effectiveCount - 1
+        return if (nextCount <= 0) {
             penalties - language
         } else {
-            penalties + (language to existing.copy(count = existing.count - 1))
+            val timestamp = if (now > 0L) now else existing.lastRejectedAt
+            penalties + (language to RejectionSignal(count = nextCount, lastRejectedAt = timestamp))
         }
     }
 

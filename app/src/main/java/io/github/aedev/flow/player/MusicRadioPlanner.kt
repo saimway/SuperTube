@@ -4,9 +4,10 @@ import io.github.aedev.flow.data.localmedia.LocalMediaIds
 import io.github.aedev.flow.data.music.model.MusicTrack
 import io.github.aedev.flow.data.music.model.artistIdentityKeys
 import io.github.aedev.flow.data.music.model.dedupeCanonicalSongs
-import io.github.aedev.flow.data.music.model.isSameSongOrVariant
+import io.github.aedev.flow.data.music.model.isSameSongOrVariantPrepared
 import io.github.aedev.flow.data.music.model.musicDetectLanguage
 import io.github.aedev.flow.data.music.model.musicIsFanEditVariant
+import io.github.aedev.flow.data.music.model.prepareCanonical
 import io.github.aedev.flow.data.recommendation.music.primaryArtistKey
 
 /**
@@ -102,16 +103,21 @@ internal object MusicRadioPlanner {
         allowFanEdits: Boolean,
         avoidedLanguages: Set<String>,
     ): List<MusicTrack> {
+        val excludedPrepared =
+            if (excludedTracks.isEmpty()) emptyList() else excludedTracks.map { it.prepareCanonical() }
         val unique =
             candidates
                 .distinctBy { it.videoId }
                 .filterNot { cand ->
                     cand.videoId == currentId ||
                         cand.videoId in blockedIds ||
-                        excludedTracks.any { it.isSameSongOrVariant(cand) }
-                }.filterNot { cand ->
-                    avoidedLanguages.isNotEmpty() &&
-                        musicDetectLanguage(cand.title, cand.artist) in avoidedLanguages
+                        (avoidedLanguages.isNotEmpty() && musicDetectLanguage(cand.title, cand.artist) in avoidedLanguages) ||
+                        (
+                            excludedPrepared.isNotEmpty() &&
+                                cand.prepareCanonical().let { prepared ->
+                                    excludedPrepared.any { isSameSongOrVariantPrepared(it, prepared) }
+                                }
+                        )
                 }
         val clean =
             if (allowFanEdits) {

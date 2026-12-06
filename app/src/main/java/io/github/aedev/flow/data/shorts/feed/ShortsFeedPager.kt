@@ -230,7 +230,9 @@ internal class ShortsFeedPager(
         profile = context.profile()
         val quotas = shortsFeedQuotas(pageSize, profile)
 
-        fun short(lane: ShortsFeedLane) = pools.getValue(lane).size < maxOf(MIN_BUFFER, (quotas[lane] ?: 0) * BUFFER_PAGES)
+        val poolSizes = synchronized(stateLock) { pools.mapValues { (_, pool) -> pool.size } }
+
+        fun short(lane: ShortsFeedLane) = poolSizes.getValue(lane) < maxOf(MIN_BUFFER, (quotas[lane] ?: 0) * BUFFER_PAGES)
         coroutineScope {
             listOfNotNull(
                 if (short(ShortsFeedLane.RELATED)) async { refillRelated() } else null,

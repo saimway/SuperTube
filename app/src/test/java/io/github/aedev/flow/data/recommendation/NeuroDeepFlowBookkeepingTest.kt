@@ -1,6 +1,7 @@
 package io.github.aedev.flow.data.recommendation
 
 import com.google.common.truth.Truth.assertThat
+import io.github.aedev.flow.data.model.ShortVideo
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
@@ -71,5 +72,25 @@ class NeuroDeepFlowBookkeepingTest {
             engine.blockChannel("UCblocked")
 
             assertThat(saved.last().feedHistory.keys).containsExactly("before", "plain")
+        }
+
+    @Test
+    fun `onShortDwell does not learn or trigger craving while Deep Flow is active`() =
+        runTest {
+            val short =
+                ShortVideo(
+                    id = "df_short_1",
+                    title = "Woodworking lathe tricks",
+                    channelName = "Craft",
+                    channelId = "UCcraft",
+                    thumbnailUrl = "",
+                    durationMs = 20_000L,
+                )
+
+            engine.onShortDwell(short, dwellMs = 15_000L, isTopicStopping = true)
+
+            assertThat(engine.getBrainSnapshot().shortsVector.topics).isEmpty()
+            assertThat(engine.getSessionIntent().activeCravingTopic).isNull()
+            assertThat(saved).isEmpty()
         }
 }

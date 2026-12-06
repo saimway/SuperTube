@@ -41,6 +41,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.InvocationKind
 import kotlin.contracts.contract
@@ -89,7 +90,7 @@ class FlowNeuroEngine internal constructor(
         // ── Suppression constants ──
 
         /** How long a channel stays hard-suppressed before escalating to a full block */
-        private const val CHANNEL_SUPPRESSION_DAYS = 14L
+        internal const val CHANNEL_SUPPRESSION_DAYS = 14L
 
         /** "Not interested" on a video never expires; past this many marks the oldest are dropped. */
         internal const val MAX_SUPPRESSED_VIDEOS = 5_000
@@ -455,8 +456,30 @@ class FlowNeuroEngine internal constructor(
         }
 
     // Session tracking
+    @Volatile
     private var sessionStartTime: Long = System.currentTimeMillis()
+    @Volatile
+    private var lastSessionActivityTime: Long = sessionStartTime
+    @Volatile
     private var sessionVideoCount: Int = 0
+    private val channelProfileVersion = ConcurrentHashMap<String, Int>()
+    private val clustersCacheLock = Any()
+    @Volatile
+    private var coWatchRevision: Long = 0L
+    private var cachedClusters: CachedClusters? = null
+
+    private data class CachedClusters(
+        val globalVector: ContentVector,
+        val recentVector: ContentVector,
+        val totalInteractions: Int,
+        val topicAffinities: Map<String, Double>,
+        val channelTopicProfiles: Map<String, Map<String, Double>>,
+        val tagAffinities: Map<String, Double>,
+        val channelScores: Map<String, Double>,
+        val coWatchRevision: Long,
+        val builtAtMs: Long,
+        val clusters: List<NeuroClusters.TopicCluster>,
+    )
 
     // Discovery tree depth: 0 on refresh, +1 per load-more regeneration —
     // each round digs one level deeper into every cluster's branches.
@@ -656,16 +679,51 @@ class FlowNeuroEngine internal constructor(
         currentUserBrain = deepFlowBookkeeping.beforeWrite(currentUserBrain, deepFlowActive)
     }
 
-    private fun clustersOf(brain: UserBrain): List<NeuroClusters.TopicCluster> =
-        NeuroClusters.buildClusters(
-            topicScores = brain.interests.topics,
-            affinities = brain.topicAffinities,
-            channelTopicProfiles = brain.channelTopicProfiles,
-            categories = NeuroTopicCatalog.TOPIC_CATEGORIES,
-            normalizeLemma = tokenizer::keyOf,
-            tagAffinities = brain.tagAffinities,
-            channelEdges = coWatchEdges(brain),
-        )
+    private fun clustersOf(brain: UserBrain): List<NeuroClusters.TopicCluster> {
+        val now = System.currentTimeMillis()
+        synchronized(clustersCacheLock) {
+            val cached = cachedClusters
+            if (cached != null &&
+                cached.globalVector === brain.globalVector &&
+                cached.recentVector === brain.recentVector &&
+                cached.totalInteractions == brain.totalInteractions &&
+                cached.topicAffinities === brain.topicAffinities &&
+                cached.channelTopicProfiles === brain.channelTopicProfiles &&
+                cached.tagAffinities === brain.tagAffinities &&
+                cached.channelScores === brain.channelScores &&
+                cached.coWatchRevision == coWatchRevision &&
+                (now - cached.builtAtMs) in 0L..60_000L
+            ) {
+                return cached.clusters
+            }
+        }
+        val built =
+            NeuroClusters.buildClusters(
+                topicScores = brain.interests.topics,
+                affinities = brain.topicAffinities,
+                channelTopicProfiles = brain.channelTopicProfiles,
+                categories = NeuroTopicCatalog.TOPIC_CATEGORIES,
+                normalizeLemma = tokenizer::keyOf,
+                tagAffinities = brain.tagAffinities,
+                channelEdges = coWatchEdges(brain, now),
+            )
+        synchronized(clustersCacheLock) {
+            cachedClusters =
+                CachedClusters(
+                    globalVector = brain.globalVector,
+                    recentVector = brain.recentVector,
+                    totalInteractions = brain.totalInteractions,
+                    topicAffinities = brain.topicAffinities,
+                    channelTopicProfiles = brain.channelTopicProfiles,
+                    tagAffinities = brain.tagAffinities,
+                    channelScores = brain.channelScores,
+                    coWatchRevision = coWatchRevision,
+                    builtAtMs = now,
+                    clusters = built,
+                )
+        }
+        return built
+    }
 
     /** Home's interest chips, kept stable across loads by [InterestChips.stable]. */
     suspend fun interestChips(now: Long): List<InterestChip> =
@@ -721,7 +779,10 @@ class FlowNeuroEngine internal constructor(
     ) {
         if (seed.source != GraphSeedSource.WATCH_HISTORY && seed.source != GraphSeedSource.LIKED) return
         if (isLearningPaused()) return
-        withBrainLock { coWatchStore.record(seed.id, seed.channelId, related) }
+        withBrainLock {
+            coWatchStore.record(seed.id, seed.channelId, related)
+            coWatchRevision++
+        }
     }
 
     /**
@@ -733,7 +794,10 @@ class FlowNeuroEngine internal constructor(
         related: List<Video>,
     ) {
         if (isLearningPaused()) return
-        withBrainLock { coWatchStore.record(video.id, video.channelId, related) }
+        withBrainLock {
+            coWatchStore.record(video.id, video.channelId, related)
+            coWatchRevision++
+        }
     }
 
     fun specificity(key: String): Double = tokenizer.specificity(key)
@@ -895,7 +959,11 @@ class FlowNeuroEngine internal constructor(
             contentStore.clear()
             categoryStore.clear()
             coWatchStore.clear()
+            coWatchRevision++
             pendingRelated.clear()
+            synchronized(featureCache) { featureCache.clear() }
+            channelProfileVersion.clear()
+            synchronized(clustersCacheLock) { cachedClusters = null }
         }
     }
 
@@ -906,7 +974,9 @@ class FlowNeuroEngine internal constructor(
     }
 
     private fun resetSessionInternal() {
-        sessionStartTime = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        sessionStartTime = now
+        lastSessionActivityTime = now
         sessionVideoCount = 0
         synchronized(sessionTopicHistory) {
             sessionTopicHistory.clear()
@@ -1667,6 +1737,7 @@ class FlowNeuroEngine internal constructor(
                     weight = 2,
                 )
             cachedAvoidedLanguages = NeuroLanguages.avoidedLanguageSet(newLanguagePenalties, now)
+            pruneSessionForRejection(videoVector)
 
             currentUserBrain =
                 currentUserBrain.copy(
@@ -2255,9 +2326,11 @@ class FlowNeuroEngine internal constructor(
         withContext(Dispatchers.Default) {
             if (candidates.isEmpty()) return@withContext emptyList()
 
-            // Session staleness auto-reset
+            // Session staleness auto-reset (idle timeout tracks last activity, empty timeout tracks session age)
+            val nowCheck = System.currentTimeMillis()
+            val idleMinutes = (nowCheck - lastSessionActivityTime) / 60_000L
             val sessionAgeMinutes = getSessionDurationMinutes()
-            if (sessionAgeMinutes > NeuroScoring.SESSION_RESET_IDLE_MINUTES ||
+            if (idleMinutes > NeuroScoring.SESSION_RESET_IDLE_MINUTES ||
                 (
                     sessionAgeMinutes > NeuroScoring.SESSION_RESET_EMPTY_MINUTES &&
                         sessionVideoCount == 0
@@ -2369,13 +2442,14 @@ class FlowNeuroEngine internal constructor(
                     }
                 }
 
+            val viewer by lazy(LazyThreadSafetyMode.NONE) { NeuroVectorMath.PreparedVector(brain.interests) }
             val vectorFiltered =
                 if (minRelevance <= 0.0 || brain.totalInteractions < NeuroScoring.COLD_START_THRESHOLD) {
                     unblocked
                 } else {
                     NeuroScoring.keepRelevant(
                         unblocked,
-                        NeuroVectorMath.PreparedVector(brain.interests),
+                        viewer,
                         minRelevance,
                         userSubs,
                         brain.channelScores,
@@ -2482,7 +2556,6 @@ class FlowNeuroEngine internal constructor(
 
             // Apply diversity reranking
             val extraExploration = if (brain.consecutiveSkips >= NeuroScoring.BOREDOM_SKIPS) 1 else 0
-            val viewer = NeuroVectorMath.PreparedVector(brain.interests)
             // Every diversity phase asks, so each candidate is judged once.
             val unrelated = HashMap<String, Boolean>()
             val isUnrelated = { candidate: ScoredVideo ->
@@ -2586,8 +2659,9 @@ class FlowNeuroEngine internal constructor(
         dwellMs: Long,
         isTopicStopping: Boolean,
     ) {
-        if (short.id.isBlank()) return
+        if (short.id.isBlank() || isLearningPaused()) return
         withBrainLock {
+            lastSessionActivityTime = System.currentTimeMillis()
             val video =
                 Video(
                     id = short.id,
@@ -2788,7 +2862,10 @@ class FlowNeuroEngine internal constructor(
             if (isStrongSignal &&
                 !video.isShort
             ) {
-                pendingRelated.remove(video.id)?.let { coWatchStore.record(video.id, video.channelId, it) }
+                pendingRelated.remove(video.id)?.let {
+                    coWatchStore.record(video.id, video.channelId, it)
+                    coWatchRevision++
+                }
             }
 
             // 1b. Shorts-specific vector (not dampened by SHORTS_LEARNING_PENALTY)
@@ -3038,11 +3115,15 @@ class FlowNeuroEngine internal constructor(
                 }
 
             // 8. Session tracking
+            val activityNow = System.currentTimeMillis()
+            lastSessionActivityTime = activityNow
             val primaryTopic =
                 videoVector.topics
                     .maxByOrNull { it.value }
                     ?.key
-            if (primaryTopic != null) {
+            if (interactionType == InteractionType.DISLIKED) {
+                pruneSessionForRejection(videoVector)
+            } else if (primaryTopic != null) {
                 synchronized(sessionTopicHistory) {
                     sessionTopicHistory.add(primaryTopic)
                     while (sessionTopicHistory.size > SESSION_TOPIC_HISTORY_MAX) {
@@ -3090,6 +3171,7 @@ class FlowNeuroEngine internal constructor(
 
                 val mutableProfiles = newChannelProfiles.toMutableMap()
                 mutableProfiles[channelId] = pruned
+                channelProfileVersion[channelId] = (channelProfileVersion[channelId] ?: 0) + 1
 
                 if (mutableProfiles.size > NeuroScoring.CHANNEL_PROFILE_MAX_CHANNELS) {
                     val channelScoreMap = currentUserBrain.channelScores
@@ -3189,7 +3271,7 @@ class FlowNeuroEngine internal constructor(
 
                     interactionType == InteractionType.LIKED ||
                         (interactionType == InteractionType.WATCHED && percentWatched >= 0.40f) -> {
-                        NeuroLanguages.forgiveLanguage(currentUserBrain.languagePenalties, detectedContentLang)
+                        NeuroLanguages.forgiveLanguage(currentUserBrain.languagePenalties, detectedContentLang, interactionNow)
                     }
 
                     else -> {
@@ -3353,13 +3435,47 @@ class FlowNeuroEngine internal constructor(
     // FEATURE EXTRACTION (delegates to NeuroTokenizer)
     // =================================================
 
+    private fun pruneSessionForRejection(videoVector: ContentVector) {
+        if (videoVector.topics.isEmpty()) return
+        val rejectedBaseTopics =
+            videoVector.topics.keys
+                .asSequence()
+                .map { NeuroScoring.stripDomainTag(it).lowercase() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        if (rejectedBaseTopics.isEmpty()) return
+
+        synchronized(sessionTopicHistory) {
+            sessionTopicHistory.removeAll { topic ->
+                NeuroScoring.stripDomainTag(topic).lowercase() in rejectedBaseTopics
+            }
+        }
+        recentInteractions.removeAll { entry ->
+            entry.isPositive &&
+                NeuroScoring.stripDomainTag(entry.topic).lowercase() in rejectedBaseTopics
+        }
+        val activeCraving = explicitCravingTopic
+        if (activeCraving != null &&
+            NeuroScoring.stripDomainTag(activeCraving).lowercase() in rejectedBaseTopics
+        ) {
+            explicitCravingTopic = null
+            explicitCravingIntensity = 0.0f
+            explicitCravingExpiresAt = 0L
+        }
+    }
+
     private fun getOrExtractFeatures(
         video: Video,
         idfSnapshot: IdfSnapshot,
         channelProfile: Map<String, Double>? = null,
     ): ContentVector {
-        val profileSize = channelProfile?.size ?: 0
-        val cacheKey = "${video.id}|$profileSize"
+        val profileTag =
+            if (channelProfile == null) {
+                0
+            } else {
+                channelProfileVersion[video.channelId] ?: channelProfile.size
+            }
+        val cacheKey = "${video.id}|$profileTag"
         val hasTags = video.tags.isNotEmpty()
         if (!hasTags) {
             synchronized(featureCache) {
@@ -3458,20 +3574,26 @@ class FlowNeuroEngine internal constructor(
                     val maintained = runMaintenanceIfNeeded(withLanguageProfile(finalBrain))
                     currentUserBrain = if (afterSync) NeuroKeyMigration.afterSync(maintained, tokenizer) else maintained
                     deepFlowBookkeeping.forget()
+                    synchronized(featureCache) { featureCache.clear() }
+                    channelProfileVersion.clear()
+                    synchronized(clustersCacheLock) { cachedClusters = null }
+                    resetSessionInternal()
                     // From the maintained brain: maintenance re-keys words, and the next event saves this map over it.
                     idfWordFrequency = currentUserBrain.idfWordFrequency.toMutableMap()
                     idfTotalDocuments = currentUserBrain.idfTotalDocuments
                     countedDocuments.clear()
+                    val now = System.currentTimeMillis()
                     watchHistory.clear()
-                    finalBrain.watchHistoryMap.forEach { (id, pct) ->
-                        watchHistory[id] = WatchEntry(pct, System.currentTimeMillis())
+                    currentUserBrain.watchHistoryMap.forEach { (id, pct) ->
+                        watchHistory[id] = WatchEntry(pct, now)
                     }
+                    cachedAvoidedLanguages = NeuroLanguages.avoidedLanguageSet(currentUserBrain.languagePenalties, now)
                     storage.save(deepFlowBookkeeping.persistable(currentUserBrain))
                 }
                 Log.i(
                     TAG,
-                    "Brain imported (${finalBrain.totalInteractions} " +
-                        "interactions, ${finalBrain.timeVectors.count {
+                    "Brain imported (${currentUserBrain.totalInteractions} " +
+                        "interactions, ${currentUserBrain.timeVectors.count {
                             it.value.topics.isNotEmpty()
                         }} active time buckets)",
                 )

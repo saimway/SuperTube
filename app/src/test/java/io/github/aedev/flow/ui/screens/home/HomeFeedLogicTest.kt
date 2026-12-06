@@ -9,6 +9,7 @@ package io.github.aedev.flow.ui.screens.home
 import com.google.common.truth.Truth.assertThat
 import io.github.aedev.flow.data.local.VideoHistoryEntry
 import io.github.aedev.flow.data.model.Video
+import io.github.aedev.flow.data.recommendation.ContentVector
 import io.github.aedev.flow.data.recommendation.FlowPersona
 import io.github.aedev.flow.data.recommendation.GraphSeedInput
 import io.github.aedev.flow.data.recommendation.GraphSeedSource
@@ -706,5 +707,20 @@ class HomeFeedLogicTest {
         assertThat(quotas[FeedSource.SUBS]).isEqualTo(0)
         assertThat(quotas[FeedSource.DISCOVERY]).isAtLeast(18)
         assertThat(quotas.values.sum()).isEqualTo(40)
+    }
+
+    @Test
+    fun `feedTasteProfile splits pipe-joined topic affinities and includes established global topics`() {
+        val brain =
+            UserBrain(
+                totalInteractions = 100,
+                topicAffinities = mapOf("minecraft|speedrun" to 0.4),
+                globalVector = ContentVector(topics = mapOf("music:ambient" to 0.5)),
+            )
+        val profile = feedTasteProfile(brain, FlowPersona.EXPLORER)
+
+        assertThat(profile.affinityTopics).containsAtLeast("minecraft", "speedrun", "ambient")
+        assertThat(feedFitPenalty(v("Best Of Minecraft Speedrun Compilation", 600), profile)).isEqualTo(0.0)
+        assertThat(feedFitPenalty(v("3 Hours Of Ambient Rain", 600), profile)).isEqualTo(0.0)
     }
 }

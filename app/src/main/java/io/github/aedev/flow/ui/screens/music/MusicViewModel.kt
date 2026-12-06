@@ -46,8 +46,11 @@ import io.github.aedev.flow.innertube.pages.MoodAndGenres
 import io.github.aedev.flow.player.EnhancedMusicPlayerManager
 import io.github.aedev.flow.utils.PerformanceDispatcher
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -205,9 +208,9 @@ class MusicViewModel
                     Triple(favorites, history, forYou to listenAgain)
                 }.collectLatest { (favorites, history, coldFallback) ->
                     val (forYou, listenAgain) = coldFallback
-                    val heavy = runCatching { musicBrain.heavyRotationTracks(26) }.getOrDefault(emptyList())
-                    val timeOfDay = runCatching { musicBrain.timeOfDayTracks(12) }.getOrDefault(emptyList())
-                    val skippedIds = runCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
+                    val heavy = runSuspendCatching { musicBrain.heavyRotationTracks(26) }.getOrDefault(emptyList())
+                    val timeOfDay = runSuspendCatching { musicBrain.timeOfDayTracks(12) }.getOrDefault(emptyList())
+                    val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
                     val hidden = musicBrain.hiddenArtists.value
                     val avoidedLangs = musicBrain.avoidedLanguagesSnapshot()
 
@@ -260,16 +263,28 @@ class MusicViewModel
         @Volatile
         private var quickPicksComposed = false
 
+        @Volatile
+        private var contentLoadJob: Job? = null
+
+        private inline fun <T> runSuspendCatching(block: () -> T): Result<T> =
+            try {
+                Result.success(block())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+
         private suspend fun currentHistorySnapshot(): List<MusicTrack> =
             _uiState.value.history.ifEmpty {
                 withContext(PerformanceDispatcher.diskIO) {
-                    runCatching { playlistRepository.history.firstOrNull().orEmpty() }.getOrDefault(emptyList())
+                    runSuspendCatching { playlistRepository.history.firstOrNull().orEmpty() }.getOrDefault(emptyList())
                 }
             }
 
         private suspend fun filterPlayableSeeds(tracks: List<MusicTrack>): List<MusicTrack> {
             if (tracks.isEmpty()) return emptyList()
-            val skipped = runCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
+            val skipped = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
             val hidden = musicBrain.hiddenArtists.value
             val avoidedLangs = musicBrain.avoidedLanguagesNow()
             return tracks
@@ -288,14 +303,14 @@ class MusicViewModel
          */
         private suspend fun rebuildQuickPicks(current: MusicTrack?) {
             try {
-                val skippedIds = runCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
+                val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
                 val avoidedLangs = musicBrain.avoidedLanguagesNow()
                 val hidden = musicBrain.hiddenArtists.value
                 val history = filterPlayableSeeds(currentHistorySnapshot())
                 val favorites =
                     filterPlayableSeeds(
                         withContext(PerformanceDispatcher.diskIO) {
-                            runCatching { playlistRepository.favorites.firstOrNull().orEmpty() }.getOrDefault(emptyList())
+                            runSuspendCatching { playlistRepository.favorites.firstOrNull().orEmpty() }.getOrDefault(emptyList())
                         },
                     )
                 val verifiedCurrent =
@@ -322,7 +337,7 @@ class MusicViewModel
                             }
                         val artistJob =
                             async(PerformanceDispatcher.networkIO) {
-                                runCatching { buildArtistLanes() }
+                                runSuspendCatching { buildArtistLanes() }
                                     .onFailure { Log.w("MusicViewModel", "Artist lanes failed: $it") }
                                     .getOrDefault(ArtistLanes(emptyList(), emptyList()))
                             }
@@ -384,6 +399,8 @@ class MusicViewModel
                     quickPicksComposed = true
                     _uiState.update { it.copy(forYouTracks = mixed) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("MusicViewModel", "Error composing Quick Picks", e)
             }
@@ -424,9 +441,14 @@ class MusicViewModel
                         }
                     }
                 if (inserted) order.offer(key)
-                val value = deferred.await()
-                if (value == null) map.remove(key, deferred)
-                return value
+                return try {
+                    val value = deferred.await()
+                    if (value == null) map.remove(key, deferred)
+                    value
+                } catch (e: CancellationException) {
+                    if (deferred.isCancelled) map.remove(key, deferred)
+                    throw e
+                }
             }
 
             fun clear() {
@@ -580,6 +602,8 @@ class MusicViewModel
                     _uiState.update { it.copy(dailyMixSections = sections) }
                     dailyMixStore.publish(sections)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("MusicViewModel", "Error building daily mixes", e)
             }
@@ -670,6 +694,8 @@ class MusicViewModel
                         artistsForYou = if (artistsForYou.size >= 3) artistsForYou else emptyList(),
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("MusicViewModel", "Error loading local shelves", e)
             }
@@ -698,6 +724,8 @@ class MusicViewModel
                             recorded = true
                         }
                     }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("MusicViewModel", "Error expanding deep cut albums", e)
             }
@@ -709,11 +737,18 @@ class MusicViewModel
          *  Each section loads independently to show content as fast as possible
          */
         private fun loadMusicContent(force: Boolean = false) {
-            viewModelScope.launch(PerformanceDispatcher.diskIO) {
+            contentLoadJob?.cancel()
+            val loadSupervisor = SupervisorJob(viewModelScope.coroutineContext[Job])
+            contentLoadJob = loadSupervisor
+            val loadScope = CoroutineScope(viewModelScope.coroutineContext + loadSupervisor)
+
+            loadScope.launch(PerformanceDispatcher.diskIO) {
                 val cachedTrending = MusicCache.getTrendingMusic(100)
                 val cachedResult =
                     try {
                         musicRecommendationAlgorithm.loadMusicHome()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         emptyList<MusicSection>() to null
                     }
@@ -749,17 +784,17 @@ class MusicViewModel
             // On Repeat — served entirely from the local music brain, zero network.
             // Watch history holds one row per track, so backfill cannot seed relistens;
             // the shelf earns items only from live sessions and refreshes per track change.
-            viewModelScope.launch(PerformanceDispatcher.diskIO) {
+            loadScope.launch(PerformanceDispatcher.diskIO) {
                 refreshLocalShelves()
                 // Maturity steers which sections lead the page (planner-lite).
-                runCatching { musicBrain.tasteProfile().maturity }
+                runSuspendCatching { musicBrain.tasteProfile().maturity }
                     .getOrNull()
                     ?.let { maturity -> _uiState.update { it.copy(brainMaturity = maturity) } }
             }
 
             // 1. CRITICAL: Trending / Charts (Fastest & Most Important)
             val trendingJob =
-                viewModelScope.launch(PerformanceDispatcher.networkIO) {
+                loadScope.launch(PerformanceDispatcher.networkIO) {
                     val trending =
                         withTimeoutOrNull(8_000L) {
                             try {
@@ -782,6 +817,8 @@ class MusicViewModel
                                     MusicCache.cacheTrendingMusic(100, trending)
                                     trending
                                 }
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 Log.e("MusicViewModel", "Error loading trending/charts", e)
                                 null
@@ -804,7 +841,7 @@ class MusicViewModel
                 }
 
             // 2. IMPORTANT: Home Sections (Dynamic Content)
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 var skippedFreshCache = false
                 val homeResult =
                     withTimeoutOrNull(10_000L) {
@@ -817,6 +854,8 @@ class MusicViewModel
                                 musicRecommendationAlgorithm.refreshMusicHomeIfStale()
                                     ?: (emptyList<MusicSection>() to null).also { skippedFreshCache = true }
                             }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             Log.e("MusicViewModel", "Error refreshing home sections", e)
                             emptyList<MusicSection>() to null
@@ -862,24 +901,24 @@ class MusicViewModel
                 }
             }
 
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 withTimeoutOrNull(SECONDARY_CONTENT_START_CAP_MS) { trendingJob.join() }
-                loadSecondaryContent()
+                loadSecondaryContent(loadScope)
             }
         }
 
-        private fun loadSecondaryContent() {
+        private fun loadSecondaryContent(loadScope: CoroutineScope) {
             // Daily Mixes — co-occurrence clusters expanded through related recall.
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 refreshDailyMixes()
             }
 
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 if (expandDeepCutAlbums()) refreshLocalShelves()
             }
 
             // 4. CONTENT: New Releases (Albums & Tracks)
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 withTimeoutOrNull(10_000L) {
                     try {
                         // Fetch Album Releases (New Feature)
@@ -893,6 +932,8 @@ class MusicViewModel
                             _uiState.update { it.copy(newReleases = newReleases) }
                         }
                         Unit
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e("MusicViewModel", "Error loading new releases", e)
                     }
@@ -900,7 +941,7 @@ class MusicViewModel
             }
 
             // 5. CONTENT: Moods & Genres (New Section)
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 withTimeoutOrNull(8_000L) {
                     try {
                         val moods = InnertubeMusicService.fetchMoodAndGenres()
@@ -908,6 +949,8 @@ class MusicViewModel
                             _uiState.update { it.copy(moodsAndGenres = moods) }
                         }
                         Unit
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e("MusicViewModel", "Error loading moods", e)
                     }
@@ -915,7 +958,7 @@ class MusicViewModel
             }
 
             // 6. CONTENT: Featured Playlists
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 withTimeoutOrNull(12_000L) {
                     try {
                         val history = filterPlayableSeeds(currentHistorySnapshot())
@@ -953,6 +996,8 @@ class MusicViewModel
                             }
                         }
                         Unit
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e("MusicViewModel", "Error loading playlists", e)
                     }
@@ -960,7 +1005,7 @@ class MusicViewModel
             }
 
             // 7. BACKGROUND: Popular Artists & Genre Content
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 withTimeoutOrNull(12_000L) {
                     try {
                         val tracks = YouTubeMusicService.fetchPopularArtistMusic(50)
@@ -978,6 +1023,8 @@ class MusicViewModel
                             }
                         }
                         Unit
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e("MusicViewModel", "Error loading popular artists", e)
                     }
@@ -999,6 +1046,8 @@ class MusicViewModel
                                         } else {
                                             null
                                         }
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         null
                                     }
@@ -1021,7 +1070,7 @@ class MusicViewModel
             }
 
             // 8. BACKGROUND: Explore Page
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 val explore = InnertubeMusicService.fetchExplore()
                 if (explore != null) {
                     _uiState.update { it.copy(explorePage = explore) }
@@ -1029,15 +1078,15 @@ class MusicViewModel
             }
 
             // 9. DYNAMIC CONTENT: Similar To & Vibes
-            loadDynamicContent()
+            loadDynamicContent(loadScope)
 
             // 10. DAILY DISCOVER: seed-based carousel
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 loadDailyDiscover()
             }
 
             // 11. COMMUNITY: human-curated playlists based on listening history
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 loadCommunityPlaylists()
             }
         }
@@ -1120,13 +1169,15 @@ class MusicViewModel
                 if (communityItems.isNotEmpty()) {
                     _uiState.update { it.copy(communityPlaylists = communityItems) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("MusicViewModel", "Error loading community playlists", e)
             }
         }
 
-        private fun loadDynamicContent() {
-            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+        private fun loadDynamicContent(loadScope: CoroutineScope) {
+            loadScope.launch(PerformanceDispatcher.networkIO) {
                 val history = filterPlayableSeeds(currentHistorySnapshot())
                 val blocks = mutableListOf<SimilarToBlock>()
 
@@ -1151,6 +1202,8 @@ class MusicViewModel
                             similarToBlock(recentTrack, title = recentTrack.title, seedId = recentTrack.videoId, isArtistSeed = false)
                                 ?.let { blocks += it }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e("MusicViewModel", "Error loading similar to sections", e)
                     }
@@ -1183,6 +1236,8 @@ class MusicViewModel
                             ),
                         )
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e("MusicViewModel", "Error loading vibe playlists", e)
                 }
@@ -1348,6 +1403,15 @@ class MusicViewModel
 
             // YT hands these shelves back unranked; a brain pass puts the user's
             // taste first and drops blocked artists at the source.
+            val rankedQuickPicks =
+                if (!quickPicksComposed && quickPicks.isNotEmpty()) {
+                    musicBrain.rankTracks(
+                        quickPicks.filterNot { musicIsFanEditVariant(it.title) }.ifEmpty { quickPicks },
+                        "quick_picks",
+                    )
+                } else {
+                    emptyList()
+                }
             val rankedListenAgain = musicBrain.rankTracks(listenAgain, "heavy_rotation")
             val rankedRecommended = musicBrain.rankTracks(recommended, "quick_picks")
             val rankedVideosForYou = musicBrain.rankTracks(musicVideosForYou, "quick_picks")
@@ -1359,7 +1423,7 @@ class MusicViewModel
                         if (quickPicksComposed) {
                             currentState.forYouTracks
                         } else {
-                            quickPicks.ifEmpty { currentState.forYouTracks }
+                            rankedQuickPicks.ifEmpty { currentState.forYouTracks }
                         },
                     recommendedTracks = rankedRecommended.ifEmpty { currentState.recommendedTracks },
                     listenAgain = rankedListenAgain,
@@ -1382,6 +1446,8 @@ class MusicViewModel
                         response?.let { home ->
                             processHomeSections(musicRecommendationAlgorithm.parseHomeSections(home))
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.e("MusicViewModel", "Error filtering by chip", e)
                     } finally {
@@ -1521,6 +1587,8 @@ class MusicViewModel
                     } else {
                         _uiState.update { it.copy(homeContinuation = null) }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e("MusicViewModel", "Error loading more home content", e)
                 } finally {
@@ -1541,7 +1609,7 @@ class MusicViewModel
                 val items = java.util.Collections.synchronizedList(mutableListOf<DailyDiscoverItem>())
 
                 val avoidedLangs = musicBrain.avoidedLanguagesNow()
-                val skippedIds = runCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
+                val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
                 val allowFanEditsAll = seeds.any { musicIsFanEditVariant(it.title) }
                 kotlinx.coroutines.coroutineScope {
                     seeds
@@ -1568,6 +1636,8 @@ class MusicViewModel
                                     if (recommendation != null) {
                                         items.add(DailyDiscoverItem(seed, recommendation))
                                     }
+                                } catch (e: CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     Log.e("MusicViewModel", "Error fetching Daily Discover for seed ${seed.title}", e)
                                 }
@@ -1591,6 +1661,8 @@ class MusicViewModel
                             }.shuffled()
                     _uiState.update { it.copy(dailyDiscover = finalDiscover) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("MusicViewModel", "Error in loadDailyDiscover", e)
             }

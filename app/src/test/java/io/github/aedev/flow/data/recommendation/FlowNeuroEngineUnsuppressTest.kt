@@ -1,6 +1,7 @@
 package io.github.aedev.flow.data.recommendation
 
 import com.google.common.truth.Truth.assertThat
+import io.github.aedev.flow.data.model.Video
 import io.mockk.coEvery
 import io.mockk.mockk
 import io.mockk.unmockkAll
@@ -102,5 +103,28 @@ class FlowNeuroEngineUnsuppressTest {
             val cravingIntent = engine.getSessionIntent()
             assertThat(cravingIntent.activeCravingTopic).isEqualTo("science")
             assertThat(cravingIntent.cravingIntensity).isGreaterThan(0.5f)
+        }
+
+    @Test
+    fun `markNotInterested prunes matching session topics from active craving`() =
+        runTest {
+            engine.noteSessionTopics(listOf("science", "science", "science"))
+            assertThat(engine.getSessionIntent().activeCravingTopic).isEqualTo("science")
+
+            engine.markNotInterested(
+                Video(
+                    id = "dismissed_science",
+                    title = "Science experiment gone wrong",
+                    channelName = "Lab",
+                    channelId = "UClab",
+                    thumbnailUrl = "",
+                    duration = 300,
+                    viewCount = 1_000L,
+                    uploadDate = "",
+                    timestamp = now,
+                ),
+            )
+
+            assertThat(engine.getSessionIntent().activeCravingTopic).isNull()
         }
 }

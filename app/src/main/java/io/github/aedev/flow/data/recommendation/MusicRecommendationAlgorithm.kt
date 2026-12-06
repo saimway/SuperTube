@@ -376,14 +376,23 @@ class MusicRecommendationAlgorithm
                                 }
                             artistMatch + viewScore
                         }
-                val spaced = ArrayList<MusicTrack>(ranked.size)
-                val pool = ArrayDeque(ranked)
+                val spaced = ArrayList<MusicTrack>(minOf(ranked.size, limit))
+                val used = BooleanArray(ranked.size)
+                var firstUnused = 0
                 var lastArtist: String? = null
-                while (pool.isNotEmpty() && spaced.size < limit) {
-                    val nextIdx =
-                        pool.indexOfFirst { it.artist.trim().lowercase() != lastArtist }
-                            .takeIf { it >= 0 } ?: 0
-                    val chosen = pool.removeAt(nextIdx)
+                while (spaced.size < limit) {
+                    while (firstUnused < ranked.size && used[firstUnused]) firstUnused++
+                    if (firstUnused >= ranked.size) break
+                    var chosenIdx = -1
+                    for (i in firstUnused until ranked.size) {
+                        if (!used[i] && ranked[i].artist.trim().lowercase() != lastArtist) {
+                            chosenIdx = i
+                            break
+                        }
+                    }
+                    if (chosenIdx < 0) chosenIdx = firstUnused
+                    used[chosenIdx] = true
+                    val chosen = ranked[chosenIdx]
                     spaced += chosen
                     lastArtist = chosen.artist.trim().lowercase()
                 }

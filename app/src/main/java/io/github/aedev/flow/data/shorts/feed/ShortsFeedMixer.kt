@@ -71,14 +71,28 @@ internal fun spaceShortsByChannel(
     gap: Int = 2,
     seedRecent: List<String> = emptyList(),
 ): List<ShortsLaneItem> {
-    if (items.size < 2) return items
-    val remaining = items.toMutableList()
+    if (items.size < 2 || gap <= 0) return items
+    val used = BooleanArray(items.size)
     val out = ArrayList<ShortsLaneItem>(items.size)
-    val recent = ArrayDeque<String>()
+    val recent = ArrayDeque<String>(gap)
     seedRecent.takeLast(gap).forEach { recent.addLast(it) }
-    while (remaining.isNotEmpty()) {
-        val index = remaining.indexOfFirst { it.short.channelId.isBlank() || it.short.channelId !in recent }.let { if (it < 0) 0 else it }
-        val pick = remaining.removeAt(index)
+    var firstUnused = 0
+    while (out.size < items.size) {
+        while (firstUnused < items.size && used[firstUnused]) firstUnused++
+        if (firstUnused >= items.size) break
+        var pickIdx = -1
+        for (i in firstUnused until items.size) {
+            if (!used[i]) {
+                val ch = items[i].short.channelId
+                if (ch.isBlank() || ch !in recent) {
+                    pickIdx = i
+                    break
+                }
+            }
+        }
+        if (pickIdx < 0) pickIdx = firstUnused
+        used[pickIdx] = true
+        val pick = items[pickIdx]
         out += pick
         if (pick.short.channelId.isNotBlank()) {
             recent.addLast(pick.short.channelId)

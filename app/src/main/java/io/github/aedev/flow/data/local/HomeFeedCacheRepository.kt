@@ -40,11 +40,20 @@ class HomeFeedCacheRepository(
 ) {
     private val dao = AppDatabase.profile(context).homeFeedCacheDao()
 
+    @Volatile
+    private var lastPrunedAtMs: Long = 0L
+
+    private suspend fun pruneExpiredIfDue(now: Long) {
+        if (now - lastPrunedAtMs < PRUNE_INTERVAL_MS) return
+        lastPrunedAtMs = now
+        dao.deleteExpired(now)
+    }
+
     suspend fun loadLastFeed(
         filters: HomeFeedCacheFilters,
         now: Long = System.currentTimeMillis(),
     ): List<Video> {
-        dao.deleteExpired(now)
+        pruneExpiredIfDue(now)
         return filterCachedHomeVideos(
             dao.getFreshBucket(BUCKET_LAST_FEED, now).map { it.toCachedHomeVideo() },
             filters,
@@ -76,7 +85,7 @@ class HomeFeedCacheRepository(
         maxRelated: Int = 4,
         maxDiscovery: Int = 4,
     ): List<CachedHomeVideo> {
-        dao.deleteExpired(now)
+        pruneExpiredIfDue(now)
         val freshReserve =
             dao
                 .getFreshReserve(now, RESERVE_CAP)
@@ -115,13 +124,11 @@ class HomeFeedCacheRepository(
         seedId: String,
         filters: HomeFeedCacheFilters,
         now: Long = System.currentTimeMillis(),
-    ): List<Video> {
-        dao.deleteExpired(now)
-        return filterCachedHomeVideos(
+    ): List<Video> =
+        filterCachedHomeVideos(
             dao.getFreshRelated(seedId, now).map { it.toCachedHomeVideo() },
             filters,
         ).map { it.video }
-    }
 
     suspend fun saveRelated(
         seedId: String,
@@ -228,7 +235,7 @@ class HomeFeedCacheRepository(
         filters: HomeFeedCacheFilters,
         now: Long = System.currentTimeMillis(),
     ): List<CachedHomeVideo> {
-        dao.deleteExpired(now)
+        pruneExpiredIfDue(now)
         return filterCachedHomeVideos(dao.getFreshBucket(BUCKET_SHORTS_RESERVE, now).map { it.toCachedHomeVideo() }, filters)
     }
 
@@ -325,6 +332,7 @@ class HomeFeedCacheRepository(
         private const val BUCKET_VIDEO_META = "VIDEO_META"
         private const val VIDEO_META_CAP = 600
         private const val VIDEO_META_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+        private const val PRUNE_INTERVAL_MS = 5 * 60_000L
 
         private const val LAST_FEED_CAP = 60
         private const val RESERVE_CAP = 200

@@ -1,0 +1,20 @@
+SUPERTUBE CHANGE LOG
+VERSION: 4.1
+DATE: 2026-12-06
+STATUS: release
+
+HIGHLIGHTS
+- Recommendation Accuracy & Rejection Fixes: tightened craving/topic-stopping matching to whole-token boundaries, pruned rejected/disliked session topics & active cravings cleanly, guarded Short dwells under Deep Flow, and fixed pipe-joined Home feed affinity topic matching
+- Music & Shorts Personalization Upgrades: fixed canonical after-dash deduplication matching, added dislike and skip cooldown filtering to Daily Mixes and On Repeat heavy rotation, and ranked Home Quick Picks fallback shelves
+- Concurrency, Database & UI Performance: eliminated O(N²) artist/channel spacing and Home cache SQLite write lock contention, moved Shorts spinning disc animation off composition frames, and hardened coroutine cancellation propagation across Home and Music ViewModels
+
+RECOMMENDATION ENGINE & DISCOVERY
+- Fixed FlowNeuroEngine session/craving pruning on markNotInterested and DISLIKED interactions, added missing Deep Flow learning guard in onShortDwell, refreshed caches/session state on brain import, and tracked true idle timestamps alongside memoized interest clustering
+- Tightened NeuroScoring craving/topic-stopping boosts to whole-word boundaries, synchronized videoChannelLookup reads, stopped candidate scoring from evicting watched channel history, and sped up applySmartDiversity with O(1) lookups
+- Precomputed category sets in NeuroDiscovery.analyzeMatureTopics, propagated current timestamps consistently, filtered blocked/suppressed/disliked channels from channel niche discovery, enforced maxQueries caps across all phases, and eliminated redundant folding/tokenization in NeuroLanguages
+
+HOME, MUSIC & SHORTS OPTIMIZATIONS
+- Split pipe-joined topicAffinities keys and included established global interests in HomeFeedRanking.feedTasteProfile so feed fit evaluation recognizes user tastes, and replaced O(N²) channel spacing in HomeFeedRanking and ShortsFeedMixer with O(N) scans
+- Removed redundant per-seed DELETE transactions in HomeFeedCacheRepository.loadRelated and throttled expired-row pruning to stop parallel SQLite lock contention; preserved active craving priority on Home force-refresh and filtered starter fallbacks through FeedExclusions
+- Fixed MusicTitleKey prepared after-dash matching (dashB == keyB), reused prepared canonical matchers in MusicQuickPicks and MusicRadioPlanner, respected dislike/skip cooldowns in MusicBrainMixes and MusicBrainRanker.heavyRotation, replaced O(N²) artist spread queues, ranked Quick Picks sections in MusicViewModel, and evicted cancelled SessionFetchCache entries
+- Synchronized ShortsFeedPager pool size checks under stateLock and read ShortsActionRail disc spin angles inside Modifier.graphicsLayer to stop 60-120 Hz recomposition

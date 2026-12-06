@@ -83,4 +83,17 @@ class MusicBrainMixesTest {
         val allSeeds = mixes.flatMap { it.seedTrackIds }
         assertThat(allSeeds).containsNoDuplicates()
     }
+
+    @Test
+    fun `artist in dislike cooldown never anchors or joins a daily mix`() {
+        val brain = brainWith("UCa" to 0.9, "UCb" to 0.8, "UCc" to 0.7)
+        cooc(brain, "UCa", "UCb", 3.0)
+        cooc(brain, "UCb", "UCc", 2.0)
+        brain.dislikedArtists["UCa"] = now - 60_000L
+
+        val mixes = MusicBrainMixes.dailyMixes(brain, now, maxMixes = 3)
+
+        assertThat(mixes).hasSize(1)
+        assertThat(mixes.first().seedTrackIds).containsExactly("t_UCb", "t_UCc").inOrder()
+    }
 }

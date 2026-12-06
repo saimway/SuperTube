@@ -172,6 +172,23 @@ class MusicBrainRankerTest {
     }
 
     @Test
+    fun `heavy rotation skips artists in dislike cooldown and tracks in skip cooldown`() {
+        val brain = MusicBrain()
+        brain.trackPlays["disliked"] = mutableListOf(now - 60_000L, now - 120_000L)
+        brain.trackMeta["disliked"] = MusicTrackMeta("Song A", "Disliked", "UCdis", "")
+        brain.dislikedArtists["UCdis"] = now - 30_000L
+
+        brain.trackPlays["skipped"] = mutableListOf(now - 60_000L, now - 120_000L)
+        brain.trackMeta["skipped"] = MusicTrackMeta("Song B", "Other", "UCoth", "")
+        brain.skippedTracks["skipped"] = now - 30_000L
+
+        brain.trackPlays["good"] = mutableListOf(now - 60_000L, now - 120_000L)
+        brain.trackMeta["good"] = MusicTrackMeta("Song C", "Good", "UCgood", "")
+
+        assertThat(MusicBrainRanker.heavyRotation(brain, now, 10)).containsExactly("good")
+    }
+
+    @Test
     fun `activation rises with both frequency and recency`() {
         val brain = MusicBrain()
         brain.trackPlays["freq"] = (0 until 4).map { now - (it + 1) * 3_600_000L }.toMutableList()
