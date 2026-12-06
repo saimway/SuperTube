@@ -193,13 +193,20 @@ class MusicViewModel
                     playlistRepository.favorites.distinctUntilChanged(),
                     EnhancedMusicPlayerManager.currentTrack.distinctUntilChangedBy { it?.videoId },
                     musicBrain.tasteVersion,
-                ) { history, favorites, activeTrack, _ ->
-                    Triple(history, favorites, activeTrack)
-                }.collectLatest { (history, favorites, activeTrack) ->
+                    ytListenAgainCache,
+                ) { history, favorites, activeTrack, _, ytListenAgain ->
+                    ListenAgainInputs(
+                        history = history,
+                        favorites = favorites,
+                        activeTrack = activeTrack,
+                        ytListenAgain = ytListenAgain,
+                    )
+                }.collectLatest { inputs ->
                     refreshListenAgainShelf(
-                        historyOverride = history,
-                        favoritesOverride = favorites,
-                        activeOverride = activeTrack,
+                        historyOverride = inputs.history,
+                        favoritesOverride = inputs.favorites,
+                        activeOverride = inputs.activeTrack,
+                        ytListenAgainOverride = inputs.ytListenAgain,
                     )
                 }
             }
@@ -264,6 +271,7 @@ class MusicViewModel
                     .distinctUntilChanged()
                     .drop(1)
                     .collect {
+                        ytListenAgainCache.value = emptyList()
                         if (isUiVisible()) refresh() else homeStale = true
                     }
             }
@@ -288,7 +296,7 @@ class MusicViewModel
 
                     val heavy = runSuspendCatching { musicBrain.heavyRotationTracks(26) }.getOrDefault(emptyList())
                     val timeOfDay = runSuspendCatching { musicBrain.timeOfDayTracks(12) }.getOrDefault(emptyList())
-                    val activeTrack = currentTrack?.takeIf { it.isAudioMusicCandidate() }
+                    val activeTrack = currentTrack?.takeIf { it.videoId.isNotBlank() && it.itemType == MusicItemType.SONG }
                     val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
                     val hidden = musicBrain.hiddenArtists.value
                     val avoidedLangs = musicBrain.avoidedLanguagesSnapshot()
@@ -307,11 +315,14 @@ class MusicViewModel
                             }.distinctBy { it.videoId }
                             .dedupeCanonicalSongs()
 
+                    val crossedColdWarmMilestone =
+                        (lastSpeedDialCoreSize in 0 until 4 && corePool.size >= 4) ||
+                            (lastSpeedDialCoreSize in 0 until 18 && corePool.size >= 18)
                     val forceRebuild =
                         existingDial.size < MusicHomeShelvesPolicy.SPEED_DIAL_MIN_STABLE_SIZE ||
                             lastSpeedDialBuildMs == 0L ||
                             favoritesChanged ||
-                            (lastSpeedDialFromColdFallback && corePool.size >= 4) ||
+                            crossedColdWarmMilestone ||
                             now - lastSpeedDialBuildMs >= shelfAutoRefreshCooldownMs
 
                     val rankedPool =
@@ -357,11 +368,20 @@ class MusicViewModel
                             hiddenArtists = hidden,
                             avoidedLanguages = avoidedLangs,
                         )
-                    if (dial.isEmpty()) return@collectLatest
+                    if (dial.isEmpty()) {
+                        if (existingDial.isNotEmpty()) {
+                            _uiState.update { state -> state.copy(speedDialTracks = emptyList()) }
+                        }
+                        lastSpeedDialBuildMs = 0L
+                        lastSpeedDialCoreSize = -1
+                        return@collectLatest
+                    }
                     if (forceRebuild && (rankedPool.isNotEmpty() || corePool.isNotEmpty())) {
                         lastSpeedDialBuildMs = System.currentTimeMillis()
                         lastSpeedDialFavoriteIds = currentFavIds
-                        lastSpeedDialFromColdFallback = corePool.size < 18
+                        lastSpeedDialCoreSize = corePool.size
+                    } else if (lastSpeedDialCoreSize > corePool.size) {
+                        lastSpeedDialCoreSize = corePool.size
                     }
                     _uiState.update { state ->
                         if (state.speedDialTracks == dial) state else state.copy(speedDialTracks = dial)
@@ -369,6 +389,13 @@ class MusicViewModel
                 }
             }
         }
+
+        private data class ListenAgainInputs(
+            val history: List<MusicTrack>,
+            val favorites: List<MusicTrack>,
+            val activeTrack: MusicTrack?,
+            val ytListenAgain: List<MusicTrack>,
+        )
 
         private val shelfAutoRefreshCooldownMs = 15L * 60L * 1000L
         @Volatile
@@ -378,11 +405,10 @@ class MusicViewModel
         @Volatile
         private var lastSpeedDialBuildMs = 0L
         @Volatile
-        private var lastSpeedDialFromColdFallback = false
+        private var lastSpeedDialCoreSize = -1
         @Volatile
         private var lastSpeedDialFavoriteIds: Set<String> = emptySet()
-        @Volatile
-        private var ytListenAgainCache: List<MusicTrack> = emptyList()
+        private val ytListenAgainCache = MutableStateFlow<List<MusicTrack>>(emptyList())
 
         @Volatile
         private var localShelvesStale = false
@@ -793,24 +819,49 @@ class MusicViewModel
          */
         private suspend fun refreshLocalShelves() {
             try {
-                val onRepeat = musicBrain.onRepeatShelf()
+                val profile = runSuspendCatching { musicBrain.tasteProfile() }.getOrNull()
+                if (profile != null && profile.totalPlays == 0) {
+                    _uiState.update {
+                        it.copy(
+                            onRepeatTracks = emptyList(),
+                            rotationTracks = emptyList(),
+                            rediscoverTracks = emptyList(),
+                            deepCutTracks = emptyList(),
+                            artistsForYou = emptyList(),
+                        )
+                    }
+                    return
+                }
+                val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
+                val hidden = musicBrain.hiddenArtists.value
+                val avoidedLangs = musicBrain.avoidedLanguagesSnapshot()
+                fun MusicTrack.isAllowedOnShelf(): Boolean =
+                    videoId.isNotBlank() &&
+                        videoId !in skippedIds &&
+                        !isHiddenArtist(hidden) &&
+                        (avoidedLangs.isEmpty() || musicDetectLanguage(title, artist) !in avoidedLangs)
+
+                val onRepeat =
+                    musicBrain
+                        .onRepeatShelf()
+                        .filter { it.isAllowedOnShelf() }
                 val onRepeatIds = onRepeat.mapTo(HashSet()) { it.videoId }
                 val rotation =
                     musicBrain
                         .timeOfDayTracks(20)
                         .audioMusicOnly()
-                        .filterNot { it.videoId in onRepeatIds }
+                        .filter { it.videoId !in onRepeatIds && it.isAllowedOnShelf() }
                 val rediscover =
                     musicBrain
                         .rediscoverTracks(12)
                         .audioMusicOnly()
-                        .filterNot { it.videoId in onRepeatIds }
+                        .filter { it.videoId !in onRepeatIds && it.isAllowedOnShelf() }
                 val history = currentHistorySnapshot()
                 val deepCuts =
                     musicGraph
                         .deepCuts(deepCutAlbumIds(history), history, DEEP_CUT_LIMIT)
                         .audioMusicOnly()
-                        .filterNot { it.videoId in onRepeatIds }
+                        .filter { it.videoId !in onRepeatIds && it.isAllowedOnShelf() }
                 val playedArtistKeys = HashSet<String>()
                 history.forEach { track -> playedArtistKeys.addAll(track.artistIdentityKeys()) }
                 val seedArtistIds =
@@ -820,15 +871,19 @@ class MusicViewModel
                     ).distinct()
                         .take(ARTISTS_FOR_YOU_SEEDS)
                 val artistsForYou =
-                    musicGraph.artistsForYou(seedArtistIds, playedArtistKeys + musicBrain.hiddenArtists.value, ARTISTS_FOR_YOU_LIMIT)
+                    musicGraph.artistsForYou(seedArtistIds, playedArtistKeys + hidden, ARTISTS_FOR_YOU_LIMIT)
                 _uiState.update {
+                    val existingOnRepeat = it.onRepeatTracks.filter { track -> track.isAllowedOnShelf() }
+                    val existingRotation = it.rotationTracks.filter { track -> track.videoId !in onRepeatIds && track.isAllowedOnShelf() }
+                    val existingRediscover = it.rediscoverTracks.filter { track -> track.videoId !in onRepeatIds && track.isAllowedOnShelf() }
+                    val existingDeepCuts = it.deepCutTracks.filter { track -> track.videoId !in onRepeatIds && track.isAllowedOnShelf() }
                     it.copy(
-                        onRepeatTracks = if (onRepeat.size >= 2) onRepeat else it.onRepeatTracks,
+                        onRepeatTracks = if (onRepeat.size >= 2) onRepeat else existingOnRepeat,
                         // Time-sensitive shelves preserve existing items when thin rather than blinking empty.
-                        rotationTracks = if (rotation.size >= 2) rotation else it.rotationTracks,
+                        rotationTracks = if (rotation.size >= 2) rotation else existingRotation,
                         rotationBucket = MusicTimeBucket.fromTimestamp(System.currentTimeMillis()),
-                        rediscoverTracks = if (rediscover.size >= 2) rediscover else it.rediscoverTracks,
-                        deepCutTracks = if (deepCuts.size >= 2) deepCuts else it.deepCutTracks,
+                        rediscoverTracks = if (rediscover.size >= 2) rediscover else existingRediscover,
+                        deepCutTracks = if (deepCuts.size >= 2) deepCuts else existingDeepCuts,
                         artistsForYou = if (artistsForYou.size >= 2) artistsForYou else it.artistsForYou,
                     )
                 }
@@ -1551,7 +1606,7 @@ class MusicViewModel
                     emptyList()
                 }
             if (rawListenAgain.isNotEmpty()) {
-                ytListenAgainCache = musicBrain.rankTracks(rawListenAgain, "heavy_rotation")
+                ytListenAgainCache.value = musicBrain.rankTracks(rawListenAgain, "heavy_rotation")
             }
             val mergedListenAgain = computeMergedListenAgain()
             val rankedRecommended = musicBrain.rankTracks(recommended, "quick_picks")
@@ -1581,8 +1636,15 @@ class MusicViewModel
             historyOverride: List<MusicTrack>? = null,
             favoritesOverride: List<MusicTrack>? = null,
             activeOverride: MusicTrack? = EnhancedMusicPlayerManager.currentTrack.value,
+            ytListenAgainOverride: List<MusicTrack>? = null,
         ) {
-            val merged = computeMergedListenAgain(historyOverride, favoritesOverride, activeOverride)
+            val merged =
+                computeMergedListenAgain(
+                    historyOverride = historyOverride,
+                    favoritesOverride = favoritesOverride,
+                    activeOverride = activeOverride,
+                    ytListenAgainOverride = ytListenAgainOverride,
+                )
             _uiState.update { state ->
                 if (state.listenAgain == merged) state else state.copy(listenAgain = merged)
             }
@@ -1592,6 +1654,7 @@ class MusicViewModel
             historyOverride: List<MusicTrack>? = null,
             favoritesOverride: List<MusicTrack>? = null,
             activeOverride: MusicTrack? = EnhancedMusicPlayerManager.currentTrack.value,
+            ytListenAgainOverride: List<MusicTrack>? = null,
         ): List<MusicTrack> {
             val history = historyOverride ?: currentHistorySnapshot()
             val favorites =
@@ -1609,7 +1672,7 @@ class MusicViewModel
                 activeTrack = activeOverride,
                 history = history,
                 heavyRotation = heavy,
-                ytListenAgain = ytListenAgainCache,
+                ytListenAgain = ytListenAgainOverride ?: ytListenAgainCache.value,
                 favoriteIds = favoriteIds,
                 skippedIds = skippedIds,
                 hiddenArtists = hidden,
@@ -1647,9 +1710,9 @@ class MusicViewModel
         fun refresh() {
             lastQuickPicksBuildMs = 0L
             lastSpeedDialBuildMs = 0L
+            lastSpeedDialCoreSize = -1
             localShelvesStale = false
             quickPicksStale = false
-            ytListenAgainCache = emptyList()
             relatedCache.clear()
             artistDetailsCache.clear()
             _uiState.update { it.copy(isLoading = true) }

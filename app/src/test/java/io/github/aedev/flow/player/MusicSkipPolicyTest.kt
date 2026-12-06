@@ -155,6 +155,16 @@ class MusicSkipPolicyTest {
                 explicitDirection = SeekDirection.BACKWARD,
             ),
         ).isEqualTo(SeekDirection.BACKWARD)
+
+        assertThat(
+            MusicSkipPolicy.resolveSeekDirection(
+                prevIndex = 1,
+                newIndex = 0,
+                itemCount = 2,
+                repeatModeAll = true,
+                explicitDirection = SeekDirection.FORWARD,
+            ),
+        ).isEqualTo(SeekDirection.FORWARD)
     }
 
     @Test
@@ -255,5 +265,15 @@ class MusicSkipPolicyTest {
         EnhancedMusicPlayerManager.playTrack(q[2], audioUrl = "", queue = q, startIndex = 2)
         EnhancedMusicPlayerManager.playFromQueue(0)
         assertThat(EnhancedMusicPlayerManager.consumePendingForwardSkip("s2")).isFalse()
+
+        // Song/Video swap variant resolves forward skip via altFromTrackId
+        EnhancedMusicPlayerManager.playTrack(q[0], audioUrl = "", queue = q, startIndex = 0)
+        EnhancedMusicPlayerManager.playNext()
+        assertThat(
+            EnhancedMusicPlayerManager.consumePendingForwardSkip(
+                fromTrackId = "video_variant_s0",
+                altFromTrackId = "s0",
+            ),
+        ).isTrue()
     }
 }

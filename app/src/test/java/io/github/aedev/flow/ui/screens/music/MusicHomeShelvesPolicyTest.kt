@@ -18,6 +18,7 @@ class MusicHomeShelvesPolicyTest {
         artist: String = "Artist $id",
         artistId: String = "UC_$id",
         duration: Int = 210,
+        isVideoSong: Boolean = false,
     ) = MusicTrack(
         videoId = id,
         title = title,
@@ -25,6 +26,7 @@ class MusicHomeShelvesPolicyTest {
         thumbnailUrl = "https://img.example/$id.jpg",
         duration = duration,
         channelId = artistId,
+        isVideoSong = isVideoSong,
         artists = listOf(MusicArtist(artist, artistId)),
     )
 
@@ -132,5 +134,49 @@ class MusicHomeShelvesPolicyTest {
 
         assertThat(merged.take(5).map { it.videoId }).containsExactly("la0", "la1", "la2", "la3", "la4").inOrder()
         assertThat(merged.map { it.videoId }).containsAtLeast("fresh", "yt1")
+    }
+
+    @Test
+    fun `active video-mode song stays visible on Speed Dial and Listen Again while ambient video-songs are excluded`() {
+        val activeVideoSong = track("vid_active", isVideoSong = true)
+        val ambientVideoSong = track("vid_ambient", isVideoSong = true)
+        val regularSong = track("audio1")
+
+        val dial =
+            MusicHomeShelvesPolicy.stabilizeSpeedDial(
+                existingDial = listOf(regularSong, ambientVideoSong),
+                rankedPool = listOf(ambientVideoSong, regularSong),
+                activeTrack = activeVideoSong,
+                forceRebuild = false,
+            )
+        assertThat(dial.map { it.videoId }).containsExactly("vid_active", "audio1").inOrder()
+
+        val listenAgain =
+            MusicHomeShelvesPolicy.mergeListenAgain(
+                existingListenAgain = emptyList(),
+                activeTrack = activeVideoSong,
+                history = listOf(ambientVideoSong, regularSong),
+                heavyRotation = emptyList(),
+                ytListenAgain = emptyList(),
+            )
+        assertThat(listenAgain.map { it.videoId }).containsExactly("vid_active", "audio1").inOrder()
+    }
+
+    @Test
+    fun `stabilizeSpeedDial returns empty list when every track becomes skipped or hidden`() {
+        val t1 = track("s1", artist = "Blocked One", artistId = "UC_B1")
+        val t2 = track("s2", artist = "Keep Artist", artistId = "UC_K2")
+
+        val cleared =
+            MusicHomeShelvesPolicy.stabilizeSpeedDial(
+                existingDial = listOf(t1, t2),
+                rankedPool = listOf(t1, t2),
+                activeTrack = null,
+                forceRebuild = true,
+                skippedIds = setOf("s2"),
+                hiddenArtists = setOf("UC_B1"),
+            )
+
+        assertThat(cleared).isEmpty()
     }
 }

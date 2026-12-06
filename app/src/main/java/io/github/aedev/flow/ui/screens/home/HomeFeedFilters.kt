@@ -158,6 +158,13 @@ internal fun isRecentHomeSuggestion(
         return (now - parsedTimestamp) <= HOME_MAX_SUGGESTION_AGE_MS
     }
 
+    val absoluteTimestamp =
+        io.github.aedev.flow.utils
+            .parseAbsoluteUploadTimestamp(text)
+    if (absoluteTimestamp != null) {
+        return (now - absoluteTimestamp) <= HOME_MAX_SUGGESTION_AGE_MS
+    }
+
     val lower = text.lowercase()
     val value = lower.filter { it.isDigit() }.toIntOrNull() ?: 1
     return when {

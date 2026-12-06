@@ -66,7 +66,17 @@ internal object HomeDiscoveryParamsPolicy {
         }
 
     fun fallbackFreshParams(slot: Int): String? =
-        if (slot % 2 == 0) THIS_MONTH_PARAMS else THIS_WEEK_PARAMS
+        if (Math.floorMod(slot, 2) == 0) THIS_MONTH_PARAMS else THIS_WEEK_PARAMS
+
+    fun loadMoreParams(
+        slot: Int,
+        refreshEpoch: Int,
+    ): String? =
+        if (Math.floorMod(slot, 2) == 0) {
+            fallbackFreshParams(Math.floorDiv(slot, 2) + refreshEpoch)
+        } else {
+            null
+        }
 
     fun exploreDestinationsFor(
         epoch: Int,

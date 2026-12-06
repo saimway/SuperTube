@@ -1240,7 +1240,9 @@ class Media3MusicService : MediaLibraryService() {
                 player.play()
             }
 
-            player.repeatMode == Player.REPEAT_MODE_ALL && player.mediaItemCount > 0 -> {
+            player.repeatMode == Player.REPEAT_MODE_ALL &&
+                player.mediaItemCount > 1 &&
+                player.currentMediaItemIndex != 0 -> {
                 isErrorSkipPending = true
                 player.seekTo(0, 0L)
                 player.prepare()
@@ -1603,6 +1605,7 @@ class Media3MusicService : MediaLibraryService() {
             player = player,
             requester = { mediaLibrarySession.controllerForCurrentRequest },
             onSeekCommand = { seekCommand, mediaItemIndex, currentIndex ->
+                isErrorSkipPending = false
                 externalSeekHint =
                     when (seekCommand) {
                         Player.COMMAND_SEEK_TO_NEXT,

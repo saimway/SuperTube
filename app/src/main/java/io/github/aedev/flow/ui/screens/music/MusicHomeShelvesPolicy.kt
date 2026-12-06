@@ -6,6 +6,7 @@
 
 package io.github.aedev.flow.ui.screens.music
 
+import io.github.aedev.flow.data.music.model.MusicItemType
 import io.github.aedev.flow.data.music.model.MusicTrack
 import io.github.aedev.flow.data.music.model.dedupeCanonicalSongs
 import io.github.aedev.flow.data.music.model.isAudioMusicCandidate
@@ -34,13 +35,19 @@ internal object MusicHomeShelvesPolicy {
         hiddenArtists: Set<String> = emptySet(),
         avoidedLanguages: Set<String> = emptySet(),
     ): Boolean {
-        if (track.videoId.isBlank() || !track.isAudioMusicCandidate()) return false
+        if (track.videoId.isBlank()) return false
+        val isActive = track.videoId == activeTrackId
+        if (isActive) {
+            if (track.itemType != MusicItemType.SONG) return false
+        } else {
+            if (!track.isAudioMusicCandidate()) return false
+        }
         if (track.videoId in skippedIds) return false
         if (track.isHiddenArtist(hiddenArtists)) return false
         if (avoidedLanguages.isNotEmpty() && musicDetectLanguage(track.title, track.artist) in avoidedLanguages) {
             return false
         }
-        val explicitlyChosen = track.videoId == activeTrackId || track.videoId in favoriteIds
+        val explicitlyChosen = isActive || track.videoId in favoriteIds
         if (!explicitlyChosen && musicIsFanEditVariant(track.title)) return false
         return true
     }

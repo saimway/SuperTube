@@ -65,4 +65,25 @@ class HomeDiscoveryParamsPolicyTest {
             ),
         ).isTrue()
     }
+
+    @Test
+    fun `loadMoreParams alternates fresh upload filters and null across slots and refresh epochs`() {
+        val epoch0 = (0 until 4).map { HomeDiscoveryParamsPolicy.loadMoreParams(slot = it, refreshEpoch = 0) }
+        val epoch1 = (0 until 4).map { HomeDiscoveryParamsPolicy.loadMoreParams(slot = it, refreshEpoch = 1) }
+
+        assertThat(epoch0)
+            .containsExactly(
+                HomeDiscoveryParamsPolicy.THIS_MONTH_PARAMS,
+                null,
+                HomeDiscoveryParamsPolicy.THIS_WEEK_PARAMS,
+                null,
+            ).inOrder()
+        assertThat(epoch1)
+            .containsExactly(
+                HomeDiscoveryParamsPolicy.THIS_WEEK_PARAMS,
+                null,
+                HomeDiscoveryParamsPolicy.THIS_MONTH_PARAMS,
+                null,
+            ).inOrder()
+    }
 }

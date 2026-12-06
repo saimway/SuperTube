@@ -742,5 +742,12 @@ class HomeFeedLogicTest {
         assertThat(isRecentHomeSuggestion(suggestion("hace 3 años", timestamp = now - 3L * 365L * 86_400_000L), now)).isFalse()
         assertThat(isRecentHomeSuggestion(suggestion("Oct 14, 2020", timestamp = 0L), now)).isFalse()
         assertThat(isRecentHomeSuggestion(suggestion("2020-05-01", timestamp = 0L), now)).isFalse()
+
+        val dec2026 = 1_796_515_200_000L // 2026-12-06T00:00:00Z
+        assertThat(isRecentHomeSuggestion(suggestion("Jan 10, 2025", timestamp = 0L), dec2026)).isFalse()
+        assertThat(isRecentHomeSuggestion(suggestion("2025-01-10", timestamp = 0L), dec2026)).isFalse()
+        assertThat(isRecentHomeSuggestion(suggestion("Sep 15, 2026", timestamp = 0L), dec2026)).isTrue()
+        assertThat(isRecentHomeSuggestion(suggestion("2026-10-01", timestamp = 0L), dec2026)).isTrue()
+        assertThat(isRecentHomeSuggestion(suggestion("hace 2 días", timestamp = 0L), dec2026)).isTrue()
     }
 }

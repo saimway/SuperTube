@@ -235,10 +235,7 @@ private val StreamOrPremiereWords = Regex("(?i)^(streamed|premiered)\\s+(live\\s
 
 internal fun withoutStreamOrPremiereWords(text: String): String = text.replace(StreamOrPremiereWords, "").trim()
 
-fun parseToTimestamp(
-    text: String?,
-    hl: String? = YouTube.locale.hl,
-): Long? {
+fun parseAbsoluteUploadTimestamp(text: String?): Long? {
     val raw = text?.trim().orEmpty()
     if (raw.isEmpty()) return null
     raw.toLongOrNull()?.takeIf { it > 100_000_000_000L }?.let { return it }
@@ -273,7 +270,17 @@ fun parseToTimestamp(
             }
         }
     }
-    return RelativeUploadDateParser.parse(cleanRaw, hl)
+    return null
+}
+
+fun parseToTimestamp(
+    text: String?,
+    hl: String? = YouTube.locale.hl,
+): Long? {
+    parseAbsoluteUploadTimestamp(text)?.let { return it }
+    val raw = text?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    return RelativeUploadDateParser.parse(withoutStreamOrPremiereWords(raw), hl)
 }
 
 /**
