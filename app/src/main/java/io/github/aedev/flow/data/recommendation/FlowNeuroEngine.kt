@@ -3486,7 +3486,7 @@ class FlowNeuroEngine internal constructor(
         if (!hasTags) {
             // A bare-title candidate we have watched before: score it on the
             // tag-rich vector stored at watch time instead of its title alone.
-            contentStore.topicsFor(video.id)?.let { storedTopics ->
+            contentStore.topicsFor(video.id)?.takeIf { it.isNotEmpty() }?.let { storedTopics ->
                 vector = vector.copy(topics = storedTopics)
             }
             synchronized(featureCache) {

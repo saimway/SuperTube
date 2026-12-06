@@ -715,7 +715,7 @@ class HomeFeedLogicTest {
             UserBrain(
                 totalInteractions = 100,
                 topicAffinities = mapOf("minecraft|speedrun" to 0.4),
-                globalVector = ContentVector(topics = mapOf("music:ambient" to 0.5)),
+                globalVector = ContentVector(topics = mapOf("ambient:music" to 0.5)),
             )
         val profile = feedTasteProfile(brain, FlowPersona.EXPLORER)
 

@@ -102,7 +102,7 @@ class MusicTitleKeyTest {
         val upload =
             MusicTrack(
                 videoId = "dash1",
-                title = "MixTape - NightDrive Echoes",
+                title = "ShowName - ArtistA - Echoes (Slowed)",
                 artist = "Topic",
                 thumbnailUrl = "",
                 duration = 210,
@@ -110,8 +110,8 @@ class MusicTitleKeyTest {
         val official =
             MusicTrack(
                 videoId = "orig1",
-                title = "NightDrive Echoes (Slowed)",
-                artist = "NightDrive",
+                title = "Echoes",
+                artist = "ArtistA",
                 thumbnailUrl = "",
                 duration = 230,
             )
