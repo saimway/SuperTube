@@ -1,15 +1,14 @@
-# SuperTube v4.1
+# SuperTube v4.2
 
-SuperTube v4.1 delivers targeted **recommendation accuracy fixes**, **Music and Shorts personalization upgrades**, and **concurrency, database, and Compose rendering optimizations** across the Home, Shorts, and Music pipelines.
+SuperTube v4.2 delivers major **YouTube Music algorithm & active-song stability fixes** and a **fast, resilient SuperTube Home feed overhaul** engineered to eliminate false *"Couldn't refresh your feed"* errors and keep both feeds feeling natural, responsive, and true to YouTube.
 
 ## Highlights
 
-- **Neuro Engine & Discovery Accuracy**:
-  - **Clean Rejection & Deep Flow Guards**: Prunes rejected and disliked topics from active session history and cravings on `markNotInterested` / `DISLIKED`, enforces Deep Flow learning pauses in `onShortDwell`, tracks true idle timeouts without dropping active sessions, and resets caches/avoided languages properly on brain import.
-  - **Whole-Token Craving & Discovery Filtering**: Prevents raw substring false positives (such as `"art"` matching `"cartoon"`) in craving/topic-stopping boosts, precomputes category topic sets in `NeuroDiscovery`, excludes blocked/suppressed/low-score channels from niche queries, validates craving sanitization against active rejections, and enforces `maxQueries` caps across all selection phases.
-  - **Home Taste & Ranking Accuracy**: Parses pipe-joined `topicAffinities` and established interests accurately in `HomeFeedRanking.feedTasteProfile`, preserves pinned craving queries across `forceRefresh`, and filters cold-start Home fallbacks through `FeedExclusions`.
-- **Music & Shorts Personalization Fixes**:
-  - **Music Mixes, Heavy Rotation & Deduplication**: Fixed `MusicTitleKey` after-dash canonical matching (`dashB == keyB`), reused prepared canonical matchers across `MusicQuickPicks` and `MusicRadioPlanner`, applied dislike/skip cooldown filtering to `MusicBrainMixes` and `MusicBrainRanker.heavyRotation`, and ranked uncomposed Quick Picks sections in `MusicViewModel`.
-- **Performance, SQLite & Compose Efficiency**:
-  - **Eliminated O(N²) & Lock Contention**: Replaced O(N²) queue shifting in `spaceByChannel`, `spaceShortsByChannel`, `MusicBrainRanker.spreadArtists`, and fallback mixes; removed redundant per-seed `DELETE` writes from parallel `HomeFeedCacheRepository.loadRelated` lookups; and eliminated repeated folding/tokenization in `NeuroLanguages`.
-  - **UI & Coroutine Hardening**: Moved `ShortsActionRail` disc rotation into `Modifier.graphicsLayer` to prevent 60–120 Hz recomposition, synchronized `ShortsFeedPager` refill pool checks, serialized overlapping `MusicViewModel` refreshes, evicted cancelled `SessionFetchCache` futures, and ensured `CancellationException` propagates cleanly instead of being swallowed.
+- **YouTube Music Algorithm & Active Song Retention**:
+  - **No More Vanishing Active Songs**: `Media3MusicService` no longer misclassifies tapping another song (`PLAYLIST_CHANGED`) or pausing/closing early as a 48-hour track skip, and protects favorite and multi-play tracks (`>= 2` plays) from skip-banning and accidental language penalties.
+  - **Session-Stable Quick Picks & Speed Dial**: Added `MusicBrainEngine.negativeFeedbackVersion` and a 15-minute session cooldown in `MusicViewModel` so suggestions stop jumping rapidly after every single song transition, while explicit dislikes, blocks, and radio skips remove only the affected items cleanly in place (and pull-to-refresh resets immediately).
+  - **Active-Session Heavy Rotation Boost**: Added active-session recency boosting inside `MusicBrainRanker` for `SURFACE_HEAVY_ROTATION`, kept the active track prioritized in Speed Dial, preserved thin shelves cleanly (`>= 2` items), and relaxed Quick Picks seed exclusions.
+- **SuperTube Home Feed Reliability & YouTube-Like Discovery**:
+  - **Eliminated False Blank-Date & Locale Drops**: Rewrote `HomeFeedFilters.isRecentHomeSuggestion` to honor `RelativeUploadDateParser` across localized dates and fail open when `/next` related or search cards omit `publishedTimeText`, stopping mass silent drops of valid YouTube recommendations.
+  - **Eliminated 4s Related-Graph Timeouts**: Added `YouTubeRepository.getRelatedCandidatesFast` (skipping blocking secondary collaborator `/next` lookups during feed assembly) and raised `RELATED_FETCH_TIMEOUT_MS` (8s) and `SEARCH_TIMEOUT_MS` (12s).
+  - **Real Pull-to-Refresh & Multi-Stage Feed Recovery**: Added `HomeSearchPages.refreshPage` and passed `resetDepth = !forceRefresh` so every pull-to-refresh fetches deeper search continuations instead of repeating stale page-1 cards; promoted Wave 2 queries (`5` Wave-1 queries), added a `bypassSeenGate` + reserve fallback pass (keeping all user exclusions), and ran parallel starter recovery *before* ever emitting *"Couldn't refresh your feed"*.

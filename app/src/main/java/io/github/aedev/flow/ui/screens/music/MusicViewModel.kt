@@ -158,17 +158,62 @@ class MusicViewModel
                     }
             }
 
-            // Adapt Quick Picks & local shelves only when real listening / feedback alters taste,
-            // never on an unverified 0-ms click that the user might skip seconds later.
+            // Adapt Quick Picks & local shelves on cold start, explicit refresh, or after a
+            // real session break (~15 min) — never churn suggestions under the user's thumb
+            // on every normal track play.
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
                 musicBrain.tasteVersion
                     .drop(1)
                     .collectLatest {
+                        val now = System.currentTimeMillis()
+                        val hasStableShelves = _uiState.value.forYouTracks.size >= 12
+                        if (hasStableShelves && lastShelfBuildMs > 0L && now - lastShelfBuildMs < shelfAutoRefreshCooldownMs) {
+                            return@collectLatest
+                        }
                         if (isUiVisible()) {
                             rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value)
                             refreshLocalShelves()
+                            lastShelfBuildMs = now
                         } else {
                             shelvesStale = true
+                        }
+                    }
+            }
+
+            // Explicit negative feedback (skip / dislike / block / reset) prunes the unwanted
+            // items in place immediately without shuffling the rest of the feed.
+            viewModelScope.launch(PerformanceDispatcher.networkIO) {
+                musicBrain.negativeFeedbackVersion
+                    .drop(1)
+                    .collectLatest {
+                        val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
+                        val hidden = musicBrain.hiddenArtists.value
+                        val avoidedLangs = musicBrain.avoidedLanguagesSnapshot()
+                        fun MusicTrack.shouldDrop(): Boolean =
+                            videoId in skippedIds ||
+                                artistIdentityKeys().any { it in hidden } ||
+                                (avoidedLangs.isNotEmpty() && musicDetectLanguage(title, artist) in avoidedLangs)
+
+                        _uiState.update { state ->
+                            state.copy(
+                                speedDialTracks = state.speedDialTracks.filterNot { it.shouldDrop() },
+                                forYouTracks = state.forYouTracks.filterNot { it.shouldDrop() },
+                                onRepeatTracks = state.onRepeatTracks.filterNot { it.shouldDrop() },
+                                rotationTracks = state.rotationTracks.filterNot { it.shouldDrop() },
+                                rediscoverTracks = state.rediscoverTracks.filterNot { it.shouldDrop() },
+                                deepCutTracks = state.deepCutTracks.filterNot { it.shouldDrop() },
+                                listenAgain = state.listenAgain.filterNot { it.shouldDrop() },
+                                recommendedTracks = state.recommendedTracks.filterNot { it.shouldDrop() },
+                                dailyDiscover = state.dailyDiscover.filterNot { it.recommendation.shouldDrop() },
+                            )
+                        }
+                        if (_uiState.value.forYouTracks.size < 12) {
+                            if (isUiVisible()) {
+                                rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value)
+                                lastShelfBuildMs = System.currentTimeMillis()
+                            } else {
+                                shelvesStale = true
+                            }
                         }
                     }
             }
@@ -183,6 +228,7 @@ class MusicViewModel
                         shelvesStale = false
                         rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value)
                         refreshLocalShelves()
+                        lastShelfBuildMs = System.currentTimeMillis()
                     }
                 }
             }
@@ -207,15 +253,28 @@ class MusicViewModel
                 ) { _, favorites, (history, forYou, listenAgain) ->
                     Triple(favorites, history, forYou to listenAgain)
                 }.collectLatest { (favorites, history, coldFallback) ->
+                    val now = System.currentTimeMillis()
+                    val currentFavIds = favorites.mapTo(HashSet()) { it.videoId }
+                    val existingDial = _uiState.value.speedDialTracks
+                    val favoritesChanged = currentFavIds != lastSpeedDialFavoriteIds
+                    if (existingDial.size >= 9 &&
+                        lastSpeedDialBuildMs > 0L &&
+                        !favoritesChanged &&
+                        now - lastSpeedDialBuildMs < shelfAutoRefreshCooldownMs
+                    ) {
+                        return@collectLatest
+                    }
+
                     val (forYou, listenAgain) = coldFallback
                     val heavy = runSuspendCatching { musicBrain.heavyRotationTracks(26) }.getOrDefault(emptyList())
                     val timeOfDay = runSuspendCatching { musicBrain.timeOfDayTracks(12) }.getOrDefault(emptyList())
+                    val activeTrack = EnhancedMusicPlayerManager.currentTrack.value?.takeIf { it.isAudioMusicCandidate() }
                     val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
                     val hidden = musicBrain.hiddenArtists.value
                     val avoidedLangs = musicBrain.avoidedLanguagesSnapshot()
 
                     val corePool =
-                        (heavy + timeOfDay + favorites + history)
+                        (listOfNotNull(activeTrack) + heavy + timeOfDay + favorites + history)
                             .audioMusicOnly()
                             .filterNot { cand ->
                                 cand.videoId in skippedIds ||
@@ -247,11 +306,34 @@ class MusicViewModel
                             .prioritizeDistinctArtists()
                             .take(26)
                     if (ranked.isNotEmpty()) {
-                        _uiState.update { it.copy(speedDialTracks = ranked) }
+                        val dial =
+                            if (activeTrack != null) {
+                                val activeIdx = ranked.indexOfFirst { it.videoId == activeTrack.videoId }
+                                if (activeIdx >= 9) {
+                                    listOf(ranked[activeIdx]) + ranked.filterIndexed { i, _ -> i != activeIdx }
+                                } else {
+                                    ranked
+                                }
+                            } else {
+                                ranked
+                            }
+                        if (corePool.isNotEmpty()) {
+                            lastSpeedDialBuildMs = System.currentTimeMillis()
+                            lastSpeedDialFavoriteIds = currentFavIds
+                        }
+                        _uiState.update { it.copy(speedDialTracks = dial) }
                     }
                 }
             }
         }
+
+        private val shelfAutoRefreshCooldownMs = 15L * 60L * 1000L
+        @Volatile
+        private var lastShelfBuildMs = 0L
+        @Volatile
+        private var lastSpeedDialBuildMs = 0L
+        @Volatile
+        private var lastSpeedDialFavoriteIds: Set<String> = emptySet()
 
         @Volatile
         private var shelvesStale = false
@@ -377,7 +459,7 @@ class MusicViewModel
                         if (discoveryLane != null) add(MusicQuickPicks.DISCOVERY_MAX_PICKS)
                     }
 
-                val excluded = seeds.map { it.videoId }.toSet() + skippedIds
+                val excluded = setOfNotNull(verifiedCurrent?.videoId) + skippedIds
                 val mixed =
                     MusicQuickPicks.interleave(
                         lanes = lanes,
@@ -385,7 +467,7 @@ class MusicViewModel
                         excludedIds = excluded,
                         laneCaps = laneCaps,
                         maxPerArtist = 2,
-                        excludedTracks = seeds,
+                        excludedTracks = listOfNotNull(verifiedCurrent),
                         avoidedLanguages = avoidedLangs,
                     )
                 Log.d(
@@ -396,6 +478,7 @@ class MusicViewModel
                         "relatedFromGraph=${relatedFromGraph.get()} relatedFromNetwork=${relatedFromNetwork.get()}",
                 )
                 if (mixed.size >= 4) {
+                    lastShelfBuildMs = System.currentTimeMillis()
                     quickPicksComposed = true
                     _uiState.update { it.copy(forYouTracks = mixed) }
                 }
@@ -686,12 +769,12 @@ class MusicViewModel
                 _uiState.update {
                     it.copy(
                         onRepeatTracks = if (onRepeat.size >= 2) onRepeat else it.onRepeatTracks,
-                        // Time-sensitive shelves hide rather than linger when thin.
-                        rotationTracks = if (rotation.size >= 3) rotation else emptyList(),
+                        // Time-sensitive shelves preserve existing items when thin rather than blinking empty.
+                        rotationTracks = if (rotation.size >= 2) rotation else it.rotationTracks,
                         rotationBucket = MusicTimeBucket.fromTimestamp(System.currentTimeMillis()),
-                        rediscoverTracks = if (rediscover.size >= 3) rediscover else emptyList(),
-                        deepCutTracks = if (deepCuts.size >= 3) deepCuts else emptyList(),
-                        artistsForYou = if (artistsForYou.size >= 3) artistsForYou else emptyList(),
+                        rediscoverTracks = if (rediscover.size >= 2) rediscover else it.rediscoverTracks,
+                        deepCutTracks = if (deepCuts.size >= 2) deepCuts else it.deepCutTracks,
+                        artistsForYou = if (artistsForYou.size >= 2) artistsForYou else it.artistsForYou,
                     )
                 }
             } catch (e: CancellationException) {
@@ -1464,6 +1547,8 @@ class MusicViewModel
         }
 
         fun refresh() {
+            lastShelfBuildMs = 0L
+            lastSpeedDialBuildMs = 0L
             relatedCache.clear()
             artistDetailsCache.clear()
             _uiState.update { it.copy(isLoading = true) }

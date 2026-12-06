@@ -132,4 +132,25 @@ class HomeSearchPagesTest {
             assertThat(pages.nextPageOfAny()?.first).isEqualTo("pixel")
             assertThat(pages.nextPageOfAny()?.first).isEqualTo("linux")
         }
+
+    @Test
+    fun `refreshPage advances to continuation page before resetting first page`() =
+        runBlocking<Unit> {
+            pages.firstPage("pixel")
+            val refreshed = pages.refreshPage("pixel")
+
+            assertThat(refreshed.map { it.id }).containsExactly("pixel-page+")
+            assertThat(calls).containsExactly("pixel" to null, "pixel" to "page+").inOrder()
+        }
+
+    @Test
+    fun `refreshPage refetches fresh first page when no continuation remains`() =
+        runBlocking<Unit> {
+            answer = { query, _ -> Result.success(listOf(video("$query-single")) to null) }
+            pages.firstPage("pixel")
+            val refreshed = pages.refreshPage("pixel")
+
+            assertThat(refreshed.map { it.id }).containsExactly("pixel-single")
+            assertThat(calls).containsExactly("pixel" to null, "pixel" to null)
+        }
 }

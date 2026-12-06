@@ -355,4 +355,20 @@ class MusicBrainRankerTest {
         assertThat(MusicTimeBucket.fromTimestamp(mondayMorning, zone)).isEqualTo(MusicTimeBucket.WEEKDAY_MORNING)
         assertThat(MusicTimeBucket.fromTimestamp(sundayLateNight, zone)).isEqualTo(MusicTimeBucket.WEEKEND_NIGHT)
     }
+
+    @Test
+    fun `heavy rotation boosts active single-play track ahead of stale track`() {
+        val brain =
+            MusicBrain().apply {
+                trackPlays["active_now"] = mutableListOf(now - 30 * 60_000L)
+                trackPlays["stale_once"] = mutableListOf(now - 5 * 86_400_000L)
+            }
+        val inputs =
+            listOf(
+                input("stale_once", "UCa"),
+                input("active_now", "UCb"),
+            )
+        val order = MusicBrainRanker.rank(brain, inputs, MusicBrainRanker.SURFACE_HEAVY_ROTATION, now)
+        assertThat(order.first()).isEqualTo(1)
+    }
 }

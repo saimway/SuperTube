@@ -895,6 +895,18 @@ class YouTubeRepository
                     .distinctBy { it.id }
             }
 
+        /** Fast related-video harvest for Home feed building without secondary collaborator /next waits. */
+        suspend fun getRelatedCandidatesFast(videoId: String): List<Video> =
+            withContext(Dispatchers.IO) {
+                val resp =
+                    watchMetadataFor(videoId, requireRelated = true)
+                        ?: return@withContext emptyList()
+                WatchMetadataVideoMapper
+                    .relatedVideos(resp)
+                    .filter { it.id.isNotBlank() && it.id != videoId }
+                    .distinctBy { it.id }
+            }
+
         suspend fun refreshVideoMetadata(video: Video): Video? =
             withContext(Dispatchers.IO) {
                 val response = YouTube.watchMetadataLite(video.id).getOrNull() ?: return@withContext null

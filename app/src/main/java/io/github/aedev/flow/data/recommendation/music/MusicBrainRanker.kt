@@ -161,7 +161,16 @@ internal object MusicBrainRanker {
         val novel = if (keys.isEmpty() || isSeen) 0.0 else 1.0
         val discovery = w.discovery * novel * brain.discoveryAppetite
 
-        val base = w.fam * fam + w.act * act + w.rot * rot + w.prox * prox + w.cooc * cooc + w.ctx * ctx + discovery
+        val lastPlayTs = brain.trackPlays[input.trackId]?.lastOrNull() ?: 0L
+        val activeSessionBoost =
+            if (surface == SURFACE_HEAVY_ROTATION && lastPlayTs > 0L) {
+                val hoursSince = ((nowMs - lastPlayTs).coerceAtLeast(0L)).toDouble() / 3_600_000.0
+                if (hoursSince <= 12.0) 0.25 * kotlin.math.exp(-hoursSince / 6.0) else 0.0
+            } else {
+                0.0
+            }
+
+        val base = w.fam * fam + w.act * act + w.rot * rot + w.prox * prox + w.cooc * cooc + w.ctx * ctx + discovery + activeSessionBoost
         val cooldown =
             if (keys.any { isInDislikeCooldown(brain, it, nowMs) }) MusicBrainParams.DISLIKE_COOLDOWN_MULTIPLIER else 1.0
         val skipCooldown =
@@ -172,7 +181,6 @@ internal object MusicBrainRanker {
             }
         val recentPlayPenalty =
             if (isFreshnessSurface(surface)) {
-                val lastPlayTs = brain.trackPlays[input.trackId]?.lastOrNull() ?: 0L
                 if (lastPlayTs > 0L && nowMs - lastPlayTs < MusicBrainParams.RECENT_RADIO_TRACK_SUPPRESS_MS) {
                     MusicBrainParams.RECENT_RADIO_TRACK_MULTIPLIER
                 } else {

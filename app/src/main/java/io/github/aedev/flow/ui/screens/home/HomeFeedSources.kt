@@ -24,7 +24,7 @@ import javax.inject.Inject
 
 private const val RELATED_TTL_MS = 45L * 60L * 1000L
 private const val RELATED_FETCH_CONCURRENCY = 3
-private const val RELATED_FETCH_TIMEOUT_MS = 4_000L
+private const val RELATED_FETCH_TIMEOUT_MS = 8_000L
 
 // Related lists of followed uploads fetched per Home load to teach co-watch; each upload is used once.
 private const val FOLLOWED_SOURCES_PER_LOAD = 2
@@ -192,7 +192,7 @@ class HomeFeedSources
             return (
                 relatedSemaphore.withPermit {
                     withTimeoutOrNull(RELATED_FETCH_TIMEOUT_MS) {
-                        repository.getRelatedCandidates(seedId)
+                        repository.getRelatedCandidatesFast(seedId)
                     } ?: emptyList()
                 }
             ).also {

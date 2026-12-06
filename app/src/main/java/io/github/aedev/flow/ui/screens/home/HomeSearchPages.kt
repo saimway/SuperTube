@@ -41,6 +41,18 @@ internal class HomeSearchPages(
     /** The first page of [query]; throws when the request failed. */
     suspend fun firstPage(query: String): List<Video> = fetch(query, null)
 
+    suspend fun refreshPage(query: String): List<Video> {
+        val next = nextPageForQuery(query)
+        if (!next.isNullOrEmpty()) return next
+        mutex.withLock { pages.remove("$query\u0000") }
+        return fetch(query, null)
+    }
+
+    suspend fun nextPageForQuery(query: String): List<Video>? {
+        val token = mutex.withLock { nextPage.remove(query) } ?: return null
+        return fetch(query, token).takeIf { it.isNotEmpty() }
+    }
+
     /** The next page of whichever search put the most cards in [origins], or null when none has proved itself or has one. */
     suspend fun nextPageOfProductive(origins: Map<String, HomeCardOrigin>): Pair<String, List<Video>>? {
         val (query, token) =

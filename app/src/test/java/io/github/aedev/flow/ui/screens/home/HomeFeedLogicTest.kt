@@ -723,4 +723,20 @@ class HomeFeedLogicTest {
         assertThat(feedFitPenalty(v("Best Of Minecraft Speedrun Compilation", 600), profile)).isEqualTo(0.0)
         assertThat(feedFitPenalty(v("3 Hours Of Ambient Rain", 600), profile)).isEqualTo(0.0)
     }
+
+    @Test
+    fun `isRecentHomeSuggestion keeps blank, unknown, and relative dates while dropping old uploads`() {
+        val now = 1_700_000_000_000L
+        fun suggestion(uploadDate: String, timestamp: Long = 0L, isLive: Boolean = false) =
+            v("vid-$uploadDate", 300).copy(uploadDate = uploadDate, timestamp = timestamp, isLive = isLive)
+
+        assertThat(isRecentHomeSuggestion(suggestion(""), now)).isTrue()
+        assertThat(isRecentHomeSuggestion(suggestion("unknown"), now)).isTrue()
+        assertThat(isRecentHomeSuggestion(suggestion("yesterday"), now)).isTrue()
+        assertThat(isRecentHomeSuggestion(suggestion("today"), now)).isTrue()
+        assertThat(isRecentHomeSuggestion(suggestion("just now"), now)).isTrue()
+        assertThat(isRecentHomeSuggestion(suggestion("2 weeks ago"), now)).isTrue()
+        assertThat(isRecentHomeSuggestion(suggestion("", isLive = true), now)).isTrue()
+        assertThat(isRecentHomeSuggestion(suggestion("2 years ago"), now)).isFalse()
+    }
 }

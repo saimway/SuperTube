@@ -134,20 +134,37 @@ internal fun isRecentHomeSuggestion(
     video: Video,
     now: Long,
 ): Boolean {
-    val age = now - video.timestamp
-    if (video.timestamp > 0L && age in 0..HOME_MAX_SUGGESTION_AGE_MS) return true
+    if (video.isLive) return true
+    if (video.timestamp > 0L) {
+        val age = now - video.timestamp
+        if (age in -86_400_000L..HOME_MAX_SUGGESTION_AGE_MS) return true
+        // When an explicit timestamp is known and older than the cap, only keep if text says otherwise
+    }
 
-    val text = video.uploadDate.lowercase()
-    if (text.isBlank() || text == "unknown") return video.isLive
+    val text = video.uploadDate.trim()
+    if (text.isBlank() || text.equals("unknown", ignoreCase = true)) {
+        return video.timestamp <= 0L || (now - video.timestamp) <= HOME_MAX_SUGGESTION_AGE_MS
+    }
 
-    val value = text.filter { it.isDigit() }.toIntOrNull() ?: 1
+    val parsedTimestamp =
+        io.github.aedev.flow.utils.relativedate.RelativeUploadDateParser.parse(
+            text,
+            io.github.aedev.flow.innertube.YouTube.locale.hl,
+            now,
+        )
+    if (parsedTimestamp != null) {
+        return (now - parsedTimestamp) <= HOME_MAX_SUGGESTION_AGE_MS
+    }
+
+    val lower = text.lowercase()
+    val value = lower.filter { it.isDigit() }.toIntOrNull() ?: 1
     return when {
-        text.contains("second") || text.contains("minute") || text.contains("hour") -> true
-        text.contains("day") -> value <= 365
-        text.contains("week") -> value <= 52
-        text.contains("month") -> value <= 12
-        text.contains("year") -> value <= 1
-        else -> false
+        lower.contains("second") || lower.contains("minute") || lower.contains("hour") -> true
+        lower.contains("day") -> value <= 365
+        lower.contains("week") -> value <= 52
+        lower.contains("month") -> value <= 12
+        lower.contains("year") -> value <= 1
+        else -> true
     }
 }
 

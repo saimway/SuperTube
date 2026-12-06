@@ -593,10 +593,7 @@ class Media3MusicService : MediaLibraryService() {
                     if (!versionSwap) {
                         val userSkippedTransition =
                             mediaItem != null &&
-                                (
-                                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
-                                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED
-                                )
+                                reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
                         finalizeListenSession(fromUserSkip = userSkippedTransition)
                         startListenSession(mediaItem?.mediaId)
                         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) failureStreak.reset()
@@ -991,16 +988,17 @@ class Media3MusicService : MediaLibraryService() {
             return
         }
         val durationMs = if (track.duration > 0) track.duration.toLong() * 1000 else pinnedDurationMs
-        val isAbandonSkip =
-            detectEarlyAbandon &&
+        val isGenuineEarlyQueueSkip =
+            fromUserSkip &&
                 !alreadyHistory &&
                 playedMs >= 2_500L &&
                 (durationMs <= 0L || playedMs < durationMs * 0.25)
-        if ((fromUserSkip || isAbandonSkip) && (durationMs <= 0L || playedMs < durationMs * 0.25)) {
+        if (isGenuineEarlyQueueSkip) {
             val skipFraction = if (durationMs > 0L) (playedMs.toDouble() / durationMs).coerceIn(0.0, 1.0) else 0.0
-            musicBrain.onTrackSkippedAsync(track, skipFraction)
             val skippedLang = musicDetectLanguage(track.title, track.artist)
             lifecycleScope.launch(Dispatchers.Default) {
+                if (musicPlaylistRepository.isFavorite(track.videoId)) return@launch
+                musicBrain.onTrackSkipped(track, skipFraction)
                 val avoided = musicBrain.avoidedLanguagesNow()
                 io.github.aedev.flow.player.EnhancedMusicPlayerManager.pruneAutomixItems { cand ->
                     cand.isSameSongOrVariant(track) ||

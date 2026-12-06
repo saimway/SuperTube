@@ -127,4 +127,53 @@ class FlowNeuroEngineUnsuppressTest {
 
             assertThat(engine.getSessionIntent().activeCravingTopic).isNull()
         }
+
+    @Test
+    fun `rank with bypassSeenGate recovers over-shown candidates while respecting suppressions`() =
+        runTest {
+            val nowMs = System.currentTimeMillis()
+            val seenBrain =
+                persisted.copy(
+                    feedHistory =
+                        mapOf(
+                            "seen_twice" to FeedEntry(lastShown = nowMs - 60_000L, showCount = 2),
+                        ),
+                )
+            val seenStorage: NeuroStorage =
+                mockk(relaxed = true) {
+                    coEvery { load() } returns seenBrain
+                }
+            val localEngine = FlowNeuroEngine(mockk(relaxed = true), seenStorage, mockk<NeuroContentStore>(relaxed = true))
+            val candidates =
+                listOf(
+                    Video(
+                        id = "video_suppressed_1",
+                        title = "Suppressed Video",
+                        channelName = "Lab",
+                        channelId = "UClab1",
+                        thumbnailUrl = "",
+                        duration = 300,
+                        viewCount = 1_000L,
+                        uploadDate = "1 day ago",
+                        timestamp = nowMs,
+                    ),
+                    Video(
+                        id = "seen_twice",
+                        title = "Good Video Shown Often",
+                        channelName = "Lab",
+                        channelId = "UClab2",
+                        thumbnailUrl = "",
+                        duration = 300,
+                        viewCount = 1_000L,
+                        uploadDate = "1 day ago",
+                        timestamp = nowMs,
+                    ),
+                )
+
+            val normal = localEngine.rank(candidates, userSubs = emptySet(), bypassSeenGate = false)
+            val recovered = localEngine.rank(candidates, userSubs = emptySet(), bypassSeenGate = true)
+
+            assertThat(normal).isEmpty()
+            assertThat(recovered.map { it.id }).containsExactly("seen_twice")
+        }
 }

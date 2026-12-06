@@ -153,7 +153,8 @@ class FlowNeuroEngine internal constructor(
             userSubs: Set<String>,
             minRelevance: Double = 0.0,
             trace: RankTrace? = null,
-        ): List<Video> = requireInstance().rank(candidates, userSubs, minRelevance, trace)
+            bypassSeenGate: Boolean = false,
+        ): List<Video> = requireInstance().rank(candidates, userSubs, minRelevance, trace, bypassSeenGate)
 
         suspend fun recordFeedImpressions(ids: List<String>) = requireInstance().recordFeedImpressions(ids)
 
@@ -2315,13 +2316,15 @@ class FlowNeuroEngine internal constructor(
         userSubs: Set<String>,
         minRelevance: Double = 0.0,
         trace: RankTrace? = null,
-    ): List<Video> = traced(TRACE_RANK) { rankTraced(candidates, userSubs, minRelevance, trace) }
+        bypassSeenGate: Boolean = false,
+    ): List<Video> = traced(TRACE_RANK) { rankTraced(candidates, userSubs, minRelevance, trace, bypassSeenGate) }
 
     private suspend fun rankTraced(
         candidates: List<Video>,
         userSubs: Set<String>,
         minRelevance: Double,
         trace: RankTrace?,
+        bypassSeenGate: Boolean = false,
     ): List<Video> =
         withContext(Dispatchers.Default) {
             if (candidates.isEmpty()) return@withContext emptyList()
@@ -2410,7 +2413,12 @@ class FlowNeuroEngine internal constructor(
 
             // Hard seen-gate: recently over-shown items are removed, not just
             // penalized — score penalties let high-scoring repeats punch back in.
-            val gated = NeuroScoring.applySeenGate(filtered, brain.feedHistory, now) { it.id }
+            val gated =
+                if (bypassSeenGate) {
+                    filtered
+                } else {
+                    NeuroScoring.applySeenGate(filtered, brain.feedHistory, now) { it.id }
+                }
 
             // Extract all features with consistent IDF snapshot
             val videoVectors =

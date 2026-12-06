@@ -71,6 +71,7 @@ class MusicBrainEngine
 
         private val _hiddenArtists = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
         private val _tasteVersion = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        private val _negativeFeedbackVersion = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
         /**
          * Blocked + dislike-cooldown artists in every matchable key form, kept
@@ -82,6 +83,9 @@ class MusicBrainEngine
         /** Monotonic counter bumped whenever verified listening taste or feedback changes. */
         val tasteVersion: kotlinx.coroutines.flow.StateFlow<Long> = _tasteVersion
 
+        /** Monotonic counter bumped only on negative/destructive taste changes (block, dislike, skip, reset). */
+        val negativeFeedbackVersion: kotlinx.coroutines.flow.StateFlow<Long> = _negativeFeedbackVersion
+
         /** Must run with the mutex held (or during single-threaded init). */
         private fun refreshHiddenArtistsLocked() {
             _hiddenArtists.value = MusicBrainLearn.hiddenArtistKeys(brain, System.currentTimeMillis())
@@ -89,6 +93,10 @@ class MusicBrainEngine
 
         private fun bumpTasteVersion() {
             _tasteVersion.value += 1L
+        }
+
+        private fun bumpNegativeFeedbackVersion() {
+            _negativeFeedbackVersion.value += 1L
         }
 
         /** Previous counted artist + timestamp, for session co-occurrence. Ephemeral, never persisted. */
@@ -155,6 +163,9 @@ class MusicBrainEngine
                     counted = MusicBrainLearn.applyMusicSignal(brain, signal, crossed, now, coArtist)
                     if (counted) {
                         lastCounted = signal.artistKey to now
+                        MusicBrainLearn.forgiveLanguage(brain, track.detectedLanguage(), weight = 1)
+                        refreshAvoidedLanguagesLocked()
+                    } else if (pct >= 0.25 || playedMs >= 30_000L) {
                         MusicBrainLearn.forgiveLanguage(brain, track.detectedLanguage(), weight = 1)
                         refreshAvoidedLanguagesLocked()
                     }
@@ -256,17 +267,24 @@ class MusicBrainEngine
             val canonKey = MusicBrainLearn.canonicalSkipKey(track.canonicalTitleKey(), artistKey)
             val lang = track.detectedLanguage()
             val now = System.currentTimeMillis()
-            mutex.withLock {
-                MusicBrainLearn.applyTrackSkip(
-                    brain = brain,
-                    trackId = track.videoId,
-                    artistKey = artistKey,
-                    canonicalKey = canonKey,
-                    language = lang,
-                    nowMs = now,
-                )
-                refreshAvoidedLanguagesLocked()
-            }
+            val applied =
+                mutex.withLock {
+                    if ((brain.trackPlays[track.videoId]?.size ?: 0) >= 2) {
+                        return@withLock false
+                    }
+                    MusicBrainLearn.applyTrackSkip(
+                        brain = brain,
+                        trackId = track.videoId,
+                        artistKey = artistKey,
+                        canonicalKey = canonKey,
+                        language = lang,
+                        nowMs = now,
+                    )
+                    refreshAvoidedLanguagesLocked()
+                    true
+                }
+            if (!applied) return
+            bumpNegativeFeedbackVersion()
             bumpTasteVersion()
             scheduleDebouncedSave()
         }
@@ -530,6 +548,7 @@ class MusicBrainEngine
                 MusicStatsLedgerOps.recordSaidNo(ledger, System.currentTimeMillis(), key, artistName.trim(), blocked = false)
                 refreshHiddenArtistsLocked()
             }
+            bumpNegativeFeedbackVersion()
             bumpTasteVersion()
             scheduleDebouncedSave()
         }
@@ -546,6 +565,7 @@ class MusicBrainEngine
                 MusicStatsLedgerOps.recordSaidNo(ledger, System.currentTimeMillis(), key, artistName.trim(), blocked = true)
                 refreshHiddenArtistsLocked()
             }
+            bumpNegativeFeedbackVersion()
             bumpTasteVersion()
             scheduleDebouncedSave()
         }
@@ -623,6 +643,7 @@ class MusicBrainEngine
                 refreshHiddenArtistsLocked()
                 refreshAvoidedLanguagesLocked()
             }
+            bumpNegativeFeedbackVersion()
             bumpTasteVersion()
         }
 
@@ -636,6 +657,7 @@ class MusicBrainEngine
                 refreshAvoidedLanguagesLocked()
                 storage.save(brain)
             }
+            bumpNegativeFeedbackVersion()
             bumpTasteVersion()
         }
 
