@@ -3451,7 +3451,7 @@ class FlowNeuroEngine internal constructor(
             }
         }
         recentInteractions.removeAll { entry ->
-            entry.isPositive &&
+            entry.positive &&
                 NeuroScoring.stripDomainTag(entry.topic).lowercase() in rejectedBaseTopics
         }
         val activeCraving = explicitCravingTopic
