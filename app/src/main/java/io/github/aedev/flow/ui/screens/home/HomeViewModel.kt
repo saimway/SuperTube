@@ -1962,9 +1962,7 @@ class HomeViewModel
                                         val deferredExplore = async { fetchExploreDiscoveryVideos(epoch) }
                                         deferredStarters.await() to deferredExplore.await()
                                     }
-                                recoveredPairs =
-                                    starterPairs +
-                                        if (exploreList.isNotEmpty()) listOf("explore" to exploreList) else emptyList()
+                                recoveredPairs = starterPairs
                                 (starterPairs.flatMap { it.second } + exploreList)
                                     .distinctBy { it.id }
                                     .filterValid()
@@ -1996,9 +1994,9 @@ class HomeViewModel
                             pageOrigins(
                                 videos = fallbackFeed,
                                 sourceOf = { FeedSource.DISCOVERY },
-                                relatedTo = emptyMap(),
-                                queryOf = queriesById(recoveredPairs),
-                                subscribed = userSubs,
+                                seedTitles = emptyMap(),
+                                queries = queriesById(recoveredPairs),
+                                followed = userSubs,
                             )
                         val updateVisible = !_uiState.value.isFlowFeed || _uiState.value.videos.isEmpty() || isUserRefresh
                         if (updateVisible) {
