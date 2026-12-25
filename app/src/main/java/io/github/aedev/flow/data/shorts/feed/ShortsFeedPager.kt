@@ -188,13 +188,15 @@ internal class ShortsFeedPager(
     }
 
     /**
-     * Real-time adaptation after a skip/dwell signal: evicts newly disliked/avoided reels from
-     * every buffered lane pool and, on [rerank], refreshes queries and re-orders remaining candidates
-     * under the updated session profile.
+     * Real-time adaptation after a skip/dwell/like signal: evicts newly disliked/avoided reels from
+     * every buffered lane pool and, on [rerank], resets discovery depth/exhaustion, refreshes queries,
+     * and re-orders all buffered lane pools under the updated session profile. On [aggressivePivot],
+     * stale non-explicit related chains and excess buffered heads are trimmed so the next swipe shifts.
      */
     suspend fun adaptInRealTime(
         shouldDrop: (ShortVideo) -> Boolean,
         rerank: Boolean = false,
+        aggressivePivot: Boolean = false,
     ) = lock.withLock {
         synchronized(stateLock) {
             pools.values.forEach { pool ->
@@ -208,10 +210,29 @@ internal class ShortsFeedPager(
                 }
             }
         }
-        if (!rerank) return@withLock
+        if (aggressivePivot) {
+            val explicitSeedIds =
+                synchronized(stateLock) {
+                    sessionSeeds.values
+                        .filter { it.source == ShortsSeedSource.WANT_MORE }
+                        .mapTo(HashSet()) { it.id }
+                }
+            chains.removeAll { it.seedId !in explicitSeedIds }
+            synchronized(stateLock) {
+                listOf(ShortsFeedLane.RELATED, ShortsFeedLane.DISCOVERY).forEach { lane ->
+                    val pool = pools.getValue(lane)
+                    while (pool.size > 2) {
+                        pool.removeFirst()
+                    }
+                }
+            }
+        }
+        if (!rerank && !aggressivePivot) return@withLock
         profile = context.profile()
         queryIndex = queries.size
-        listOf(ShortsFeedLane.DISCOVERY, ShortsFeedLane.EXPLORE).forEach { lane ->
+        discoveryExhausted = false
+        discoveryDepth = 0
+        ShortsFeedLane.entries.forEach { lane ->
             val snapshot = synchronized(stateLock) { pools.getValue(lane).toList() }
             if (snapshot.size < 2) return@forEach
             val byId = snapshot.associateBy { it.short.id }

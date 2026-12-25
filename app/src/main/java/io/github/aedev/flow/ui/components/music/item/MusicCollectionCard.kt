@@ -7,12 +7,16 @@
 package io.github.aedev.flow.ui.components.music.item
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,7 +28,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,13 +41,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import io.github.aedev.flow.R
 import io.github.aedev.flow.ui.components.currentGridThumbnailHeight
+import io.github.aedev.flow.ui.components.music.common.MusicArtworkImage
 import io.github.aedev.flow.ui.components.music.common.MusicNowPlayingOverlay
 import io.github.aedev.flow.ui.components.music.common.isTrackPlaying
 import io.github.aedev.flow.ui.components.shared.DownloadedBadge
+import io.github.aedev.flow.ui.components.shared.pressScale
 import io.github.aedev.flow.ui.components.shared.titleMarquee
+import io.github.aedev.flow.utils.ThumbnailUrlResolver
 
 /**
  * The single grid card for anything that is not a single track — albums, playlists, artists,
@@ -72,27 +80,41 @@ fun MusicCollectionCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val textAlign = if (horizontalAlignment == Alignment.CenterHorizontally) TextAlign.Center else TextAlign.Start
+    val interactionSource = remember { MutableInteractionSource() }
 
     Column(
         horizontalAlignment = horizontalAlignment,
         modifier =
             modifier
                 .then(if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier.width(thumbnailHeight * aspectRatio))
+                .pressScale(interactionSource)
                 .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(focusRingShape = shape),
                     onClick = onClick,
                     onLongClick = onLongClick,
                 ),
     ) {
-        Box {
-            AsyncImage(
-                model = thumbnailUrl,
+        Box(
+            modifier =
+                Modifier
+                    .then(if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier.height(thumbnailHeight))
+                    .aspectRatio(aspectRatio)
+                    .clip(shape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                        shape = shape,
+                    ),
+        ) {
+            MusicArtworkImage(
+                thumbnailUrl = thumbnailUrl,
+                mediaId = mediaId.orEmpty(),
+                targetSize = ThumbnailUrlResolver.MUSIC_THUMBNAIL_CARD_SIZE,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
-                modifier =
-                    Modifier
-                        .then(if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier.height(thumbnailHeight))
-                        .aspectRatio(aspectRatio)
-                        .clip(shape),
+                modifier = Modifier.fillMaxSize(),
             )
             if (isPlaying) {
                 MusicNowPlayingOverlay()
@@ -108,7 +130,7 @@ fun MusicCollectionCard(
             trailingContent?.invoke(this)
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Text(
             text = title,
@@ -121,6 +143,7 @@ fun MusicCollectionCard(
         )
 
         if (!subtitle.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,

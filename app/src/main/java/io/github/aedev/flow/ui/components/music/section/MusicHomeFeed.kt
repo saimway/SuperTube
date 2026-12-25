@@ -22,6 +22,7 @@ import io.github.aedev.flow.data.music.model.MusicTrack
 import io.github.aedev.flow.data.recommendation.music.MusicTimeBucket
 import io.github.aedev.flow.innertube.pages.HomePage
 import io.github.aedev.flow.innertube.pages.MoodAndGenres
+import io.github.aedev.flow.ui.components.music.header.MusicSectionAction
 import io.github.aedev.flow.ui.components.music.item.MusicTrackItem
 import io.github.aedev.flow.ui.components.music.sheet.MusicCollectionActionItem
 import io.github.aedev.flow.ui.components.music.sheet.toCollectionActionItem
@@ -89,9 +90,16 @@ fun LazyListScope.musicHomeFeed(
         item(key = "listen_again") {
             MusicTrackCardShelf(
                 title = stringResource(R.string.section_listen_again),
+                subtitle = stringResource(R.string.listen_again_subtitle),
                 tracks = uiState.listenAgain,
                 keyNamespace = "listen_again",
                 downloadedTrackIds = downloaded,
+                action =
+                    uiState.listenAgain.firstOrNull()?.let { first ->
+                        MusicSectionAction.PlayAll {
+                            onSongClick(first, uiState.listenAgain, "listen_again")
+                        }
+                    },
                 onTrackClick = { onSongClick(it, uiState.listenAgain, "listen_again") },
                 onTrackMenu = onTrackMenu,
             )

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallExtendedFloatingActionButton
@@ -34,7 +35,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -286,16 +289,29 @@ private fun HomeNewVideosButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) + scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec()),
         exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
         modifier = modifier.padding(top = NewVideosTopPadding),
     ) {
-        SmallExtendedFloatingActionButton(onClick = onClick, shape = CircleShape) {
+        SmallExtendedFloatingActionButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+            shape = CircleShape,
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+        ) {
             Icon(imageVector = Icons.Rounded.ArrowUpward, contentDescription = null)
             Spacer(Modifier.width(NewVideosIconSpacing))
-            Text(text = stringResource(R.string.home_new_videos))
+            Text(
+                text = stringResource(R.string.home_new_videos),
+                style = MaterialTheme.typography.labelLargeEmphasized,
+            )
         }
     }
 }

@@ -26,6 +26,27 @@ internal object HomeDiscoveryParamsPolicy {
             uploadDate = YouTubeSearchParams.UploadDate.THIS_WEEK,
         )
 
+    val RECENT_VIEW_COUNT_PARAMS: String? =
+        YouTubeSearchParams.build(
+            sortBy = YouTubeSearchParams.SortBy.VIEW_COUNT,
+            contentType = YouTubeSearchParams.ContentType.VIDEO,
+            uploadDate = YouTubeSearchParams.UploadDate.THIS_MONTH,
+        )
+
+    val TODAY_PARAMS: String? =
+        YouTubeSearchParams.build(
+            contentType = YouTubeSearchParams.ContentType.VIDEO,
+            uploadDate = YouTubeSearchParams.UploadDate.TODAY,
+        )
+
+    private val REFRESH_SLICES: List<String?> =
+        listOf(
+            THIS_MONTH_PARAMS,
+            THIS_WEEK_PARAMS,
+            RECENT_VIEW_COUNT_PARAMS,
+            TODAY_PARAMS,
+        )
+
     private val EXPLORE_FALLBACK_DESTINATIONS =
         listOf(
             ExploreDestination.LEARNING,
@@ -35,9 +56,9 @@ internal object HomeDiscoveryParamsPolicy {
         )
 
     /**
-     * Mixes unfiltered high-relevance searches (`null`) with recency-filtered (`THIS_MONTH` /
-     * `THIS_WEEK`) searches so Home always brings fresh recent uploads on initial load and across
-     * pull-to-refresh cycles.
+     * Mixes unfiltered high-relevance searches (`null`) with 4 rotating recency/sort slices
+     * (`THIS_MONTH`, `THIS_WEEK`, `THIS_MONTH + VIEW_COUNT`, `TODAY`) so consecutive refreshes
+     * always surface genuinely fresh uploads instead of looping every 2 refreshes.
      */
     fun wave1Params(
         queryIndex: Int,
@@ -45,13 +66,13 @@ internal object HomeDiscoveryParamsPolicy {
         refreshEpoch: Int,
     ): String? =
         if (forceRefresh) {
-            if ((queryIndex + refreshEpoch) % 2 == 1) {
-                if (refreshEpoch % 2 == 0) THIS_MONTH_PARAMS else THIS_WEEK_PARAMS
+            if (Math.floorMod(queryIndex + refreshEpoch, 2) == 1) {
+                REFRESH_SLICES[Math.floorMod(refreshEpoch, REFRESH_SLICES.size)]
             } else {
                 null
             }
         } else {
-            if (queryIndex % 3 == 1) THIS_MONTH_PARAMS else null
+            if (Math.floorMod(queryIndex, 3) == 1) THIS_MONTH_PARAMS else null
         }
 
     fun wave2Params(
@@ -59,14 +80,13 @@ internal object HomeDiscoveryParamsPolicy {
         forceRefresh: Boolean,
         refreshEpoch: Int,
     ): String? =
-        if (forceRefresh || queryIndex % 2 == 0) {
-            if ((queryIndex + refreshEpoch) % 2 == 0) THIS_MONTH_PARAMS else THIS_WEEK_PARAMS
+        if (forceRefresh || Math.floorMod(queryIndex, 2) == 0) {
+            REFRESH_SLICES[Math.floorMod(queryIndex + refreshEpoch, REFRESH_SLICES.size)]
         } else {
             null
         }
 
-    fun fallbackFreshParams(slot: Int): String? =
-        if (Math.floorMod(slot, 2) == 0) THIS_MONTH_PARAMS else THIS_WEEK_PARAMS
+    fun fallbackFreshParams(slot: Int): String? = REFRESH_SLICES[Math.floorMod(slot, REFRESH_SLICES.size)]
 
     fun loadMoreParams(
         slot: Int,

@@ -1,0 +1,32 @@
+SUPERTUBE CHANGE LOG
+VERSION: 4.3
+DATE: 2026-12-25
+STATUS: release
+
+HIGHLIGHTS
+- Adaptive YouTube-Like Algorithm (Home & Shorts): added live FlowNeuroEngine adaptationVersion syncing across Home and Shorts, fixed Shorts learning wipeout with a dedicated SHORTS horizon, wired Like/Save signals into real-time Shorts pivoting, enabled recent-taste discovery queries and responsive session craving, stopped HomeFeedCache TTL self-extension, and expanded Home freshness rotation across 4 YouTube search slices
+- High-Resolution Music "Listen Again" & Artwork Pipeline: upgraded Listen Again, On Repeat, Rotation, Rediscover, Deep Cuts, Recommended, Speed Dial, Hero, Collection, and Artist shelves from raw 60-120px thumbnails to crisp 256px/544px/1080px artwork with safe multi-candidate fallback loading (Google CDN + i.ytimg.com hq720 -> sddefault -> hqdefault -> raw)
+- Premium New Year UI & Retention Polish: refined Continue Watching, Home Shorts shelf/cards, New Videos pill, Shorts action rail/sound pill, Music cards, Listen Again header ("Play all" + subtitle), and Speed Dial tiles using pure Material 3 Expressive tokens, neutral hairline framing, tactile press scale, and strict 48dp touch targets
+
+ADAPTIVE RECOMMENDATION ENGINE (HOME & SHORTS)
+- Added FlowNeuroEngine.adaptationVersion StateFlow incremented on WATCHED, LIKED, SAVED, DISLIKED, SKIPPED, Not Interested, Search, Subscription changes, Short dwell, block/unblock, and brain reset
+- Fixed Shorts learning wipeout by adding NeuroVectorMath.SHORTS (saturation 4.0, halfLife 35.0, maxTopics 80) with learn() and plantTopics on strong Short watches/likes/saves/dwells while preserving SHORTS_LEARNING_PENALTY on long-form globalVector/recentVector
+- Fixed ShortsViewModel.toggleLike to pass signalVideo and trigger immediate real-time pivoting (deduped against "More like this"), and upgraded ShortsFeedPager.adaptInRealTime to reset discoveryExhausted/discoveryDepth, re-rank all 4 lanes, and trim stale chains/buffers on 3+ rapid skips
+- Lowered NeuroDiscovery Shorts vector threshold from 0.08 to 0.05 (up to 4 queries, confidence 0.65..0.96), added dynamic currentYear freshness words (no more stale "2025"), and added confirmed recentVector discovery queries that never leak half-watched traces or phrase-superseded single words
+- Improved session craving responsiveness: takeLast(6) window with back-to-back >= 0.55f intensity trigger, explicit craving on LIKED/SAVED, staleQueries unlocking on re-engaged topics, and clean reset in resetSessionInternal()
+- Stopped HomeFeedCache TTL self-extension via updateInPlace() on watched-video filtering and tail appends, lowered HomeFeedCache TTL to 10 min and HomeSearchPages TTL to 15 min, invalidated cache on adaptationVersion drift, and added debounced below-viewport tail re-ranking plus silent pendingFeed refresh on return to Home
+- Expanded HomeDiscoveryParamsPolicy rotation to 4 slices (THIS_MONTH, THIS_WEEK, THIS_MONTH + VIEW_COUNT, TODAY), prioritized unshown items per lane in HomeFeedAssembly.buildHomeFeedLanes, and always put non-onScreenIds ahead of thin-feed backfill in assembleHomeFeed
+- Lowered MusicViewModel shelf auto-refresh cooldown from 15 min to 8 min for snappier Quick Picks and Speed Dial adaptation
+
+HIGH-RESOLUTION MUSIC & LISTEN AGAIN
+- Added ThumbnailUrlResolver.resolveMusicThumbnailCandidates with protocol-relative URL normalization, device URI preservation, Google CDN w544-h544 upgrading with raw fallback, and i.ytimg.com ?sqp stripping with hq720 -> sddefault -> hqdefault -> raw fallback
+- Added MusicTrack.cardThumbnailUrl (544px), MusicPlaylist.cardThumbnailUrl (544px), and candidate helpers in MusicModels
+- Added reusable MusicArtworkImage composable with ordered onError fallback in MusicThumbnail.kt and wired it into MusicCollectionCard, MusicTrackItem, MusicHeroCard, MusicMosaicThumbnail, MusicThumbnail, and SpeedDialSection
+- Switched MusicTrackCardShelf (Listen Again and all Music card shelves), MusicCollectionShelf, and MusicArtistShelf from raw thumbnailUrl to crisp 544px cardThumbnailUrl
+
+PREMIUM NEW YEAR UI & RETENTION POLISH
+- Listen Again shelf now includes a crisp subtitle and one-tap "Play all" header button
+- MusicCollectionCard and SpeedDialSection now feature tactile pressScale feedback, surfaceContainerHigh backing, and subtle neutral outlineVariant hairline framing
+- Home New Videos pill upgraded to high-contrast primary/onPrimary SmallExtendedFloatingActionButton with 4dp elevation, labelLargeEmphasized text, and haptic feedback
+- Continue Watching and Home Shorts shelves upgraded with 32dp circular icon badges, titleMediumEmphasized headers, explicit "See all"/"View all" labels, "%1$s left" remaining time badges, extraLarge/large rounded corners with neutral hairlines, and channel + views metadata on Shorts cards
+- ShortsActionRail upgraded to 48dp touch targets, 40dp sound disc, and clear primaryContainer/onPrimaryContainer active Like/Save toggle states; ShortsMetadataOverlay upgraded with titleMediumEmphasized channel name and a crisp CircleShape pill behind the live sound waveform

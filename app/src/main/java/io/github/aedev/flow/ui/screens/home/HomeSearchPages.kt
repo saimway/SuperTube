@@ -19,12 +19,16 @@ internal class HomeSearchPages(
         Result.success(emptyList<Video>() to null)
     },
     private val clock: () -> Long = System::currentTimeMillis,
-    private val searchWithParams: suspend (query: String, continuation: String?, params: String?) -> Result<Pair<List<Video>, String?>> = { q, c, _ ->
+    private val searchWithParams: suspend (
+        query: String,
+        continuation: String?,
+        params: String?,
+    ) -> Result<Pair<List<Video>, String?>> = { q, c, _ ->
         search(q, c)
     },
 ) {
     private companion object {
-        const val CACHE_TTL_MS = 30L * 60L * 1000L
+        const val CACHE_TTL_MS = 15L * 60L * 1000L
         const val CACHE_MAX = 40
 
         // A search proves itself with this many cards on Home before load-more asks for its next page.
@@ -63,6 +67,17 @@ internal class HomeSearchPages(
     ): List<Video> {
         val next = nextPageForQuery(query, params)
         if (!next.isNullOrEmpty()) return next
+        if (params == null) {
+            val alt =
+                mutex.withLock {
+                    val altKey = nextPage.keys.firstOrNull { it.query == query } ?: return@withLock null
+                    nextPage.remove(altKey)?.let { altKey to it }
+                }
+            if (alt != null) {
+                val videos = fetch(alt.first.query, alt.second, alt.first.params)
+                if (videos.isNotEmpty()) return videos
+            }
+        }
         mutex.withLock { pages.remove(cacheKey(query, params, null)) }
         return fetch(query, null, params)
     }

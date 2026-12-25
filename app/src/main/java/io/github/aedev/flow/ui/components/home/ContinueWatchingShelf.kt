@@ -3,16 +3,19 @@
 package io.github.aedev.flow.ui.components.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +59,7 @@ object ContinueWatchingShelfDefaults {
 }
 
 /** [cardWidth] comes from the width the strip scrolls across, so a tablet does not pin phone-sized cards. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ContinueWatchingShelf(
     entries: List<VideoHistoryEntry>,
@@ -70,7 +74,7 @@ fun ContinueWatchingShelf(
             entries.distinctByNonBlankKey(VideoHistoryEntry::videoId)
         }
     if (uniqueEntries.isEmpty()) return
-    Column(modifier = modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    Column(modifier = modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(
             modifier =
                 Modifier
@@ -79,25 +83,38 @@ fun ContinueWatchingShelf(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Filled.PlayCircle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier =
+                    Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = stringResource(R.string.continue_watching_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMediumEmphasized,
             )
             if (onSeeAllClick != null) {
                 Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = stringResource(R.string.categories_shelf_see_all),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -140,16 +157,17 @@ private fun ContinueWatchingCard(
     val displayChannelName = rememberCollaboratorChannelDisplayName(entry.channelName, resolvedCollaborators)
     val removeLabel = stringResource(R.string.remove_from_history)
     var showMenu by remember { mutableStateOf(false) }
+    val remaining =
+        entry.duration.takeIf { it > 0 }?.let { duration ->
+            formatContinueWatchingTime((duration - entry.position).coerceAtLeast(0L))
+        }
 
     ShelfVideoCardContent(
         videoId = entry.videoId,
         thumbnailUrl = entry.thumbnailUrl,
         title = entry.title,
         channelName = displayChannelName,
-        durationText =
-            entry.duration.takeIf { it > 0 }?.let { duration ->
-                formatContinueWatchingTime((duration - entry.position).coerceAtLeast(0L))
-            },
+        durationText = remaining?.let { stringResource(R.string.continue_watching_left_template, it) },
         progress = (entry.progressPercentage / 100f).coerceIn(0f, 1f),
         width = cardWidth,
         onClick = onClick,
@@ -190,6 +208,7 @@ private fun ShelfVideoCardContent(
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val cardShape = MaterialTheme.shapes.large
     Column(
         modifier =
             modifier
@@ -199,7 +218,7 @@ private fun ShelfVideoCardContent(
                 .onMenuKey(onLongClick)
                 .combinedClickable(
                     interactionSource = interactionSource,
-                    indication = androidx.compose.material3.ripple(focusRingShape = MaterialTheme.shapes.medium),
+                    indication = androidx.compose.material3.ripple(focusRingShape = cardShape),
                     onLongClickLabel = stringResource(R.string.more_options),
                     onLongClick = onLongClick,
                     onClick = onClick,
@@ -210,9 +229,13 @@ private fun ShelfVideoCardContent(
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .clip(MaterialTheme.shapes.medium)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .thumbnailGradientOverlay(),
+                    .clip(cardShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                        shape = cardShape,
+                    ).thumbnailGradientOverlay(),
         ) {
             VideoThumbnailImage(
                 videoId = videoId,
@@ -227,7 +250,7 @@ private fun ShelfVideoCardContent(
                     modifier =
                         Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(4.dp),
+                            .padding(6.dp),
                 )
             }
             if (progress != null) {

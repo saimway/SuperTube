@@ -76,4 +76,26 @@ class ShortsFeedPagerTest {
             val restored = next.reserveTail(200).map { it.short.id }
             assertTrue(restored.containsAll(tail.map { it.short.id }))
         }
+
+    @Test
+    fun `aggressivePivot trims stale pools, evicts dropped reels, and reranks lanes`() =
+        runBlocking {
+            val bench = ShortsFeedBenchmark()
+            val pager = ShortsFeedPager(bench.sources, bench.engine, bench.context)
+            pager.open(null)
+
+            val doomedChannel = bench.channels.first()
+            pager.adaptInRealTime(
+                shouldDrop = { it.channelId == doomedChannel },
+                rerank = true,
+                aggressivePivot = true,
+            )
+
+            val sizes = pager.poolSizes()
+            assertTrue(sizes.getValue(ShortsFeedLane.RELATED) <= 2)
+            assertTrue(sizes.getValue(ShortsFeedLane.DISCOVERY) <= 2)
+            assertFalse(pager.reserveTail(200).any { it.short.channelId == doomedChannel })
+            val nextPage = pager.nextPage()
+            assertTrue(nextPage.isNotEmpty())
+        }
 }

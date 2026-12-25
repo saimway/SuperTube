@@ -162,6 +162,7 @@ internal suspend fun buildHomeFeedLanes(
     val bestSubs =
         rankedSubs
             .filter { !freshIds.contains(it.id) }
+            .prioritizeUnshown(isRecentlyShown)
             .take(BEST_SUBS_LIMIT)
 
     val relatedCandidates =
@@ -183,15 +184,22 @@ internal suspend fun buildHomeFeedLanes(
         overflowFresh = unshownFresh.drop(FRESH_SUBS_PIN_TOP),
         shownFresh = shownFresh,
         bestSubs = bestSubs,
-        bestDiscovery = spreadAcrossSearches(share(demoteByFit(rankRelevant(discoveryPool), taste)), searchOf, BEST_DISCOVERY_LIMIT),
+        bestDiscovery =
+            spreadAcrossSearches(
+                share(demoteByFit(rankRelevant(discoveryPool), taste)).prioritizeUnshown(isRecentlyShown),
+                searchOf,
+                BEST_DISCOVERY_LIMIT,
+            ),
         // One upload per remembered channel: the lane spreads across channels, never floods with one.
         bestMemory =
             demoteByFit(rank(memoryPool), taste)
                 .distinctBy { it.channelId }
+                .prioritizeUnshown(isRecentlyShown)
                 .take(BEST_MEMORY_LIMIT),
         bestNeighbours =
             demoteByFit(relevantNeighbours, taste)
                 .distinctBy { it.channelId }
+                .prioritizeUnshown(isRecentlyShown)
                 .take(BEST_NEIGHBOUR_LIMIT),
         relevantNeighbourChannels = relevantNeighbours.mapTo(HashSet()) { it.channelId },
         bestRelated =
@@ -200,7 +208,8 @@ internal suspend fun buildHomeFeedLanes(
                     applyGraphBoost(rankRelevant(relatedPool), relatedMetadata),
                     taste,
                 ),
-            ).take(BEST_RELATED_LIMIT),
+            ).prioritizeUnshown(isRecentlyShown)
+                .take(BEST_RELATED_LIMIT),
         relatedCandidates = relatedCandidates,
         relatedMetadata = relatedMetadata,
         subsByRecency = subsByRecency,
@@ -208,6 +217,12 @@ internal suspend fun buildHomeFeedLanes(
         discoveryPoolSize = discoveryPool.size,
         memoryPoolSize = memoryPool.size,
     )
+}
+
+private fun List<Video>.prioritizeUnshown(isRecentlyShown: (String) -> Boolean): List<Video> {
+    if (size < 2) return this
+    val (shown, unshown) = partition { isRecentlyShown(it.id) }
+    return if (shown.isEmpty() || unshown.isEmpty()) this else unshown + shown
 }
 
 internal data class HomeFeedMix(
@@ -222,8 +237,9 @@ internal data class HomeFeedMix(
 /**
  * Fills the feed from the lanes: pinned fresh first, then the quota blend.
  *
- * [onScreenIds] is excluded so a refresh produces a visibly different feed, but only while the
- * lanes are deep enough to still fill half the target without them.
+ * [onScreenIds] is excluded so a refresh produces a visibly different feed. On thin feeds where
+ * fresh candidates alone cannot fill half the target, fresh items still take the top slots and
+ * [onScreenIds] only backfill at the bottom so the page never renders empty or half-full.
  */
 internal fun assembleHomeFeed(
     lanes: HomeFeedLanes,
@@ -238,21 +254,25 @@ internal fun assembleHomeFeed(
     val usedVideoIds = mutableSetOf<String>()
     var freshAdded = 0
 
-    // Exclude currently on-screen IDs so fresh recommendations always take the top of the feed,
-    // but only when candidate depth outside of on-screen IDs is sufficient to fill the feed.
-    if (onScreenIds.isNotEmpty()) {
-        val availableCandidatesCount = (
-            lanes.freshCandidates +
-                lanes.bestDiscovery +
-                lanes.bestRelated +
-                lanes.bestMemory +
-                lanes.bestSubs +
-                lanes.bestNeighbours
-        ).distinctBy { it.id }.count { it.id !in onScreenIds }
-
-        if (availableCandidatesCount >= targetSize / 2) {
-            usedVideoIds += onScreenIds
+    val deepEnoughWithoutOnScreen =
+        if (onScreenIds.isNotEmpty()) {
+            val availableCandidatesCount =
+                (
+                    lanes.freshCandidates +
+                        lanes.bestDiscovery +
+                        lanes.bestRelated +
+                        lanes.bestMemory +
+                        lanes.bestSubs +
+                        lanes.bestNeighbours
+                ).distinctBy { it.id }.count { it.id !in onScreenIds }
+            availableCandidatesCount >= targetSize / 2
+        } else {
+            true
         }
+
+    // Always try non-onScreenIds first so even a partially fresh refresh puts new cards at the top.
+    if (onScreenIds.isNotEmpty()) {
+        usedVideoIds += onScreenIds
     }
 
     lanes.pinnedFresh.forEach { video ->
@@ -288,14 +308,26 @@ internal fun assembleHomeFeed(
         )
     finalMix += sourceMix.videos
 
-    // If fresh candidates didn't fully fill the feed target, backfill from available items up to targetSize
-    // while still respecting usedVideoIds (which holds already-selected and deep-excluded onScreenIds).
+    // If fresh candidates didn't fully fill the feed target, backfill from remaining non-onScreen items.
+    val allAvailable = (lanes.bestDiscovery + lanes.bestRelated + lanes.bestSubs + lanes.bestMemory + lanes.bestNeighbours)
     if (finalMix.size < targetSize) {
-        val allAvailable = (lanes.bestDiscovery + lanes.bestRelated + lanes.bestSubs + lanes.bestMemory)
         for (video in allAvailable) {
             if (finalMix.size >= targetSize) break
             if (usedVideoIds.add(video.id)) {
                 finalMix.add(video)
+            }
+        }
+    }
+
+    // On thin feeds, backfill onScreenIds at the bottom so the page is never empty or half-full.
+    if (!deepEnoughWithoutOnScreen && finalMix.size < targetSize) {
+        val selectedIds = finalMix.mapTo(HashSet(finalMix.size)) { it.id }
+        val onScreenBackfill = (lanes.freshCandidates.toList() + allAvailable)
+        for (video in onScreenBackfill) {
+            if (finalMix.size >= targetSize) break
+            if (selectedIds.add(video.id)) {
+                finalMix.add(video)
+                usedVideoIds.add(video.id)
             }
         }
     }

@@ -91,4 +91,72 @@ class NeuroDiscoveryQueryTest {
 
         assertThat(shortsQueries.none { it.strategy == QueryStrategy.FORMAT_DRIVEN }).isTrue()
     }
+
+    @Test
+    fun `shorts discovery emits queries for newly emerging shortsVector topics above 0_05`() {
+        val brain =
+            UserBrain(
+                totalInteractions = 40,
+                globalVector = ContentVector(topics = mapOf("cooking" to 0.8)),
+                shortsVector = ContentVector(topics = mapOf("woodworking" to 0.06)),
+            )
+
+        val shortsQueries =
+            discovery.generateQueries(brain, forShorts = true) {
+                FlowPersona.EXPLORER
+            }
+
+        assertThat(shortsQueries.any { "woodworking" in it.query.lowercase() }).isTrue()
+    }
+
+    @Test
+    fun `recent interest discovery emits confirmed recentVector topics without leaking unconfirmed traces`() {
+        val confirmed = TopicEvidence(positiveSignals = 2, positiveScore = 1.4, watchSignals = 1, firstSeenAt = 1L, lastSeenAt = 1L)
+        val unconfirmed = TopicEvidence(positiveSignals = 1, positiveScore = 0.2, watchSignals = 0, firstSeenAt = 1L, lastSeenAt = 1L)
+        val brain =
+            UserBrain(
+                totalInteractions = 80,
+                globalVector = ContentVector(topics = mapOf("cooking" to 0.8)),
+                recentVector = ContentVector(topics = mapOf("sourdough bread" to 0.35, "randomtrace" to 0.20)),
+                topicEvidence = mapOf("sourdough bread" to confirmed, "randomtrace" to unconfirmed),
+            )
+
+        val queries =
+            discovery.generateQueries(brain, forShorts = false) {
+                FlowPersona.INITIATE
+            }
+
+        assertThat(queries.any { "sourdough" in it.query.lowercase() }).isTrue()
+        assertThat(queries.none { "randomtrace" in it.query.lowercase() }).isTrue()
+    }
+
+    @Test
+    fun `trending fresh queries include current year and never hardcode stale 2025 when currentYear is 2027 or later`() {
+        val currentYear =
+            java.time.Year
+                .now()
+                .value
+        val brain =
+            UserBrain(
+                totalInteractions = 100,
+                globalVector = ContentVector(topics = mapOf("robotics" to 0.9, "astronomy" to 0.8)),
+                topicEvidence =
+                    mapOf(
+                        "robotics" to TopicEvidence(positiveSignals = 5, positiveScore = 4.0, watchSignals = 5),
+                        "astronomy" to TopicEvidence(positiveSignals = 5, positiveScore = 4.0, watchSignals = 5),
+                    ),
+            )
+
+        val generated =
+            (0 until 10).flatMap {
+                discovery.generateQueries(brain, forShorts = false) { FlowPersona.EXPLORER }
+            }
+        val trending = generated.filter { it.strategy == QueryStrategy.TRENDING }
+
+        assertThat(trending).isNotEmpty()
+        assertThat(trending.any { currentYear.toString() in it.query }).isTrue()
+        if (currentYear >= 2027) {
+            assertThat(trending.none { "2025" in it.query }).isTrue()
+        }
+    }
 }

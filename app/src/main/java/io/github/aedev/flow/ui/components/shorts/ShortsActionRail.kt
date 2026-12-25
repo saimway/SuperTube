@@ -45,11 +45,11 @@ import io.github.aedev.flow.ui.theme.PlayerScrimContent
 import io.github.aedev.flow.ui.theme.PlayerScrimPanel
 
 private const val DISC_SPIN_MS = 4_000
-private val RailSpacing = 14.dp
-private val RailButtonSize = 44.dp
+private val RailSpacing = 12.dp
+private val RailButtonSize = 48.dp
 private val RailIconSize = 24.dp
 private val RailLabelSpacing = 2.dp
-private val SoundDiscSize = 36.dp
+private val SoundDiscSize = 40.dp
 private val SoundDiscRim = 3.dp
 
 /** The column of actions down a reel's right edge. Labels are the caller's: a count, a name, or nothing. */
@@ -81,7 +81,8 @@ internal fun ShortsActionRail(
             icon = if (isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
             label = likeLabel,
             contentDescription = stringResource(R.string.action_like),
-            contentColor = if (isLiked) MaterialTheme.colorScheme.primary else PlayerScrimContent,
+            containerColor = if (isLiked) MaterialTheme.colorScheme.primaryContainer else PlayerScrimAffordance,
+            contentColor = if (isLiked) MaterialTheme.colorScheme.onPrimaryContainer else PlayerScrimContent,
             onClick = onLikeClick,
         )
         ShortsRailAction(
@@ -94,7 +95,8 @@ internal fun ShortsActionRail(
             icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
             label = saveLabel,
             contentDescription = stringResource(R.string.action_save),
-            contentColor = if (isSaved) MaterialTheme.colorScheme.primary else PlayerScrimContent,
+            containerColor = if (isSaved) MaterialTheme.colorScheme.primaryContainer else PlayerScrimAffordance,
+            contentColor = if (isSaved) MaterialTheme.colorScheme.onPrimaryContainer else PlayerScrimContent,
             onClick = onSaveClick,
         )
         ShortsRailAction(
@@ -123,6 +125,7 @@ private fun ShortsRailAction(
     label: String,
     contentDescription: String,
     onClick: () -> Unit,
+    containerColor: Color = PlayerScrimAffordance,
     contentColor: Color = PlayerScrimContent,
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -132,7 +135,7 @@ private fun ShortsRailAction(
             contentDescription = contentDescription,
             buttonSize = RailButtonSize,
             iconSize = RailIconSize,
-            containerColor = PlayerScrimAffordance,
+            containerColor = containerColor,
             contentColor = contentColor,
             haptic = HapticFeedbackType.TextHandleMove,
         )

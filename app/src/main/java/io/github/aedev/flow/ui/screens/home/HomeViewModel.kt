@@ -137,6 +137,9 @@ class HomeViewModel
             // Before the grid reports its viewport the first screen is still in view; never shift it.
             private const val LATE_SUBS_MIN_INDEX = 5
             private const val SNAPSHOT_FEED_DEBOUNCE_MS = 2_000L
+            private const val ADAPTATION_DEBOUNCE_MS = 1_500L
+            private const val ADAPTATION_STALE_MS = 25_000L
+            private const val ADAPTATION_MIN_INTERVAL_MS = 20_000L
 
             // Trace section the Home refresh benchmark reads (#1301).
             private const val TRACE_WAVE1 = "home.wave1"
@@ -216,6 +219,18 @@ class HomeViewModel
         @Volatile
         private var lastVisibleVideoIndex = -1
 
+        @Volatile
+        private var isHomeVisible = false
+
+        @Volatile
+        private var lastLoadedAdaptationVersion = FlowNeuroEngine.adaptationVersion.value
+
+        @Volatile
+        private var pendingAdaptationRefresh = false
+
+        @Volatile
+        private var lastAutoAdaptRefreshMs = 0L
+
         // The cached cards painted at launch; while set, wave 1 holds its feed back instead of replacing them.
         @Volatile
         private var cachedOnScreenIds: Set<String>? = null
@@ -239,7 +254,7 @@ class HomeViewModel
                 savedState = savedStateHandle,
                 context = ChipFeedContext(::cacheFilters, ::feedExclusions) { watchedVideoIds.value },
             )
-            if (HomeFeedCache.isFresh()) {
+            if (HomeFeedCache.isFresh(FlowNeuroEngine.adaptationVersion.value)) {
                 _uiState.update {
                     it.copy(
                         videos = HomeFeedCache.videos,
@@ -255,6 +270,7 @@ class HomeViewModel
             }
         }
 
+        @OptIn(FlowPreview::class)
         fun initialize(context: Context) {
             if (isInitialized) return
             isInitialized = true
@@ -281,7 +297,7 @@ class HomeViewModel
                         val videos = state.videos.filterWatched(result.watchedVideoIds)
                         val shorts = state.shorts.filterWatched(result.watchedShortIds)
                         if (videos != state.videos || shorts != state.shorts) {
-                            HomeFeedCache.update(videos, shorts)
+                            HomeFeedCache.updateInPlace(videos, shorts)
                         }
                         state.copy(
                             videos = videos,
@@ -370,10 +386,50 @@ class HomeViewModel
                     }
                 }
             }
+
+            viewModelScope.launch(PerformanceDispatcher.parsing) {
+                FlowNeuroEngine.adaptationVersion
+                    .drop(1)
+                    .debounce(ADAPTATION_DEBOUNCE_MS)
+                    .collect { version ->
+                        if (version == lastLoadedAdaptationVersion) return@collect
+                        if (!isHomeVisible) {
+                            pendingAdaptationRefresh = true
+                            return@collect
+                        }
+                        rerankBelowViewportTail()
+                        val now = System.currentTimeMillis()
+                        val age = now - _uiState.value.lastRefreshTime
+                        if (age >= ADAPTATION_STALE_MS && _uiState.value.pendingFeed == null && !_uiState.value.isLoading &&
+                            !_uiState.value.isRefreshing
+                        ) {
+                            pendingAdaptationRefresh = true
+                        }
+                    }
+            }
         }
 
         fun onHomeVisible() {
+            isHomeVisible = true
             val state = _uiState.value
+            val now = System.currentTimeMillis()
+            if (
+                pendingAdaptationRefresh &&
+                state.videos.isNotEmpty() &&
+                !state.isLoading &&
+                !state.isRefreshing &&
+                now - lastAutoAdaptRefreshMs >= ADAPTATION_MIN_INTERVAL_MS
+            ) {
+                pendingAdaptationRefresh = false
+                lastAutoAdaptRefreshMs = now
+                viewModelScope.launch(PerformanceDispatcher.parsing) {
+                    rerankBelowViewportTail()
+                }
+                if (state.pendingFeed == null) {
+                    cachedOnScreenIds = state.videos.mapTo(HashSet()) { it.id }
+                    loadFlowFeed(forceRefresh = true, isUserRefresh = false)
+                }
+            }
             startHomePrefetch(
                 homePrefetchQueue.onVisible(
                     currentItemCount = state.videos.size,
@@ -383,6 +439,7 @@ class HomeViewModel
         }
 
         fun onHomeHidden() {
+            isHomeVisible = false
             homePrefetchQueue.onHidden()
             synchronized(homePrefetchWorkerLock) {
                 homePrefetchJob?.cancel()
@@ -391,6 +448,30 @@ class HomeViewModel
             wave2Job?.cancel()
             savedInterestJob?.cancel()
             _uiState.update { it.copy(isLoadingMore = false) }
+        }
+
+        private suspend fun rerankBelowViewportTail() {
+            val state = _uiState.value
+            if (!state.isFlowFeed || state.videos.size < 8) return
+            val pivot = (lastVisibleVideoIndex + 3).coerceAtLeast(4).coerceAtMost(state.videos.size - 2)
+            val head = state.videos.take(pivot)
+            val tail = state.videos.drop(pivot)
+            if (tail.size < 2) return
+            val userSubs = runCatching { subscriptionRepository.getAllSubscriptionIds() }.getOrDefault(emptySet())
+            val rankedTail = runCatching { FlowNeuroEngine.rank(tail, userSubs) }.getOrDefault(tail)
+            if (rankedTail == tail || rankedTail.isEmpty()) return
+            val tailById = tail.associateBy { it.id }
+            val reorderedTail = rankedTail.mapNotNull { tailById[it.id] }
+            val leftovers = tail.filterNot { candidate -> reorderedTail.any { it.id == candidate.id } }
+            val merged = head + reorderedTail + leftovers
+            _uiState.update { current ->
+                if (current.videos == state.videos) {
+                    HomeFeedCache.updateInPlace(merged, current.shorts)
+                    current.copy(videos = merged)
+                } else {
+                    current
+                }
+            }
         }
 
         fun onHomeViewportChanged(lastVisibleVideoIndex: Int) {
@@ -574,7 +655,9 @@ class HomeViewModel
                     val videos = initialCards
                     shownIds = videos.map { it.id }
                     cachedOnScreenIds = shownIds.toSet()
-                    HomeFeedCache.update(videos, state.shorts)
+                    val adaptVersion = FlowNeuroEngine.adaptationVersion.value
+                    lastLoadedAdaptationVersion = adaptVersion
+                    HomeFeedCache.update(videos, state.shorts, adaptVersion)
                     state.copy(
                         videos = videos,
                         isFlowFeed = true,
@@ -937,7 +1020,13 @@ class HomeViewModel
                                 }
                             reportQueryNovelty(promotedPairs)
                             discoveryPairs = discoveryPairs + promotedPairs + extraExplore
-                            rawDiscovery = (rawDiscovery + promotedPairs.flatMap { it.second } + extraExplore.flatMap { it.second }).distinctBy { it.id }
+                            rawDiscovery =
+                                (
+                                    rawDiscovery +
+                                        promotedPairs.flatMap {
+                                            it.second
+                                        } + extraExplore.flatMap { it.second }
+                                ).distinctBy { it.id }
                             val rebuilt = assembleCurrentLanes(rawDiscovery, discoveryPairs)
                             lanes = rebuilt.first
                             mix = rebuilt.second
@@ -1122,7 +1211,9 @@ class HomeViewModel
                                 settled.copy(videos = visibleFeed, origins = origins)
                             }
                         }
-                        HomeFeedCache.update(visibleFeed, rankedShorts ?: _uiState.value.shorts)
+                        val adaptVersion = FlowNeuroEngine.adaptationVersion.value
+                        lastLoadedAdaptationVersion = adaptVersion
+                        HomeFeedCache.update(visibleFeed, rankedShorts ?: _uiState.value.shorts, adaptVersion)
                         persistentHomeFeedCache.saveLastFeed(spacedMix)
                         persistentHomeFeedCache.saveReserve(reserveCandidates)
                         if (trace != null) {
@@ -1286,7 +1377,7 @@ class HomeViewModel
                                     if (uniqueNew.isEmpty()) return@update state
                                     val updated = state.videos + uniqueNew
                                     updatedSnapshot = updated
-                                    HomeFeedCache.update(updated, state.shorts)
+                                    HomeFeedCache.updateInPlace(updated, state.shorts)
                                     state.copy(
                                         videos = updated,
                                         origins =
@@ -1820,7 +1911,7 @@ class HomeViewModel
                             seedRecent = tailChannels,
                         )
                 updatedSnapshot = updated
-                HomeFeedCache.update(updated, state.shorts)
+                HomeFeedCache.updateInPlace(updated, state.shorts)
                 val appendedIds = appendedPage.mapTo(HashSet()) { it.id }
                 state.copy(
                     videos = updated,
@@ -1850,7 +1941,7 @@ class HomeViewModel
                     }
                 if (updated == state.videos) return@update state
                 updatedSnapshot = updated
-                HomeFeedCache.update(updated, state.shorts)
+                HomeFeedCache.updateInPlace(updated, state.shorts)
                 state.copy(videos = updated)
             }
             return updatedSnapshot
@@ -1886,7 +1977,7 @@ class HomeViewModel
                         if (updated == state.videos) {
                             state
                         } else {
-                            HomeFeedCache.update(updated, state.shorts)
+                            HomeFeedCache.updateInPlace(updated, state.shorts)
                             state.copy(videos = updated)
                         }
                     }
@@ -2000,7 +2091,7 @@ class HomeViewModel
                             )
                         val updateVisible = !_uiState.value.isFlowFeed || _uiState.value.videos.isEmpty() || isUserRefresh
                         if (updateVisible) {
-                            HomeFeedCache.update(fallbackFeed, _uiState.value.shorts)
+                            HomeFeedCache.update(fallbackFeed, _uiState.value.shorts, FlowNeuroEngine.adaptationVersion.value)
                             persistentHomeFeedCache.saveLastFeed(fallbackFeed)
                         }
                         _uiState.update { state ->
@@ -2033,7 +2124,7 @@ class HomeViewModel
                                 .filterWatched(watchedVideoIds.value)
                         if (cachedFallback.isNotEmpty()) {
                             val fallbackFeed = cachedFallback.take(HOME_TARGET_SIZE)
-                            HomeFeedCache.update(fallbackFeed, _uiState.value.shorts)
+                            HomeFeedCache.update(fallbackFeed, _uiState.value.shorts, FlowNeuroEngine.adaptationVersion.value)
                             _uiState.update {
                                 it.copy(
                                     videos = fallbackFeed,
@@ -2107,7 +2198,9 @@ class HomeViewModel
             }
             cachedOnScreenIds = null
             val videos = settled ?: return
-            HomeFeedCache.update(videos, _uiState.value.shorts)
+            val adaptVersion = FlowNeuroEngine.adaptationVersion.value
+            lastLoadedAdaptationVersion = adaptVersion
+            HomeFeedCache.update(videos, _uiState.value.shorts, adaptVersion)
             viewModelScope.launch(PerformanceDispatcher.diskIO) { persistentHomeFeedCache.saveLastFeed(videos) }
         }
 
@@ -2190,7 +2283,7 @@ class HomeViewModel
                 if (updated.size == state.videos.size) return@update state
                 added = updated.size - state.videos.size
                 merged = updated
-                HomeFeedCache.update(updated, state.shorts)
+                HomeFeedCache.updateInPlace(updated, state.shorts)
                 state.copy(videos = updated, origins = state.origins + late.associate { it.id to HomeCardOrigin.subscription })
             }
             merged?.let {
@@ -2246,7 +2339,7 @@ class HomeViewModel
                         val updated = insertBelowViewport(state.videos, late, below)
                         added = updated.size - state.videos.size
                         if (added == 0) return@update state
-                        HomeFeedCache.update(updated, state.shorts)
+                        HomeFeedCache.updateInPlace(updated, state.shorts)
                         state.copy(videos = updated, origins = state.origins + late.associate { it.id to HomeCardOrigin.channelMemory })
                     }
                     if (added > 0) Log.d(TAG, "Channel memory added $added uploads below the viewport")
@@ -2408,7 +2501,7 @@ class HomeViewModel
                                     .distinctBy { it.channelId.ifBlank { it.id } }
                             val tail = state.videos.takeLast(CHANNEL_GAP).map { it.channelId }
                             val merged = state.videos + spaceByChannel(visibleEnriched, gap = CHANNEL_GAP, seedRecent = tail)
-                            HomeFeedCache.update(merged, state.shorts)
+                            HomeFeedCache.updateInPlace(merged, state.shorts)
                             val shownIds = visibleEnriched.mapTo(HashSet()) { it.id }
                             val seedTitles = relatedSeedTitles(relatedCandidates, seedInputs + longTermInputs, shownIds)
                             state.copy(

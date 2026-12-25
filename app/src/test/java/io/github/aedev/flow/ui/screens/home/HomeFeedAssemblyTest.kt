@@ -455,4 +455,50 @@ class HomeFeedAssemblyTest {
         assertThat(relatedSeedTitles(candidates, seeds, setOf("shown", "orphan")))
             .containsExactly("shown", "Wonderwall guitar playalong")
     }
+
+    @Test
+    fun `unshown candidates come ahead of recently shown candidates in each lane`() =
+        runTest {
+            val result =
+                lanes(
+                    discovery = listOf(video("shown-d", channelId = "dc1"), video("fresh-d", channelId = "dc2")),
+                    memory = listOf(video("shown-m", channelId = "mc1"), video("fresh-m", channelId = "mc2")),
+                    shown = setOf("shown-d", "shown-m"),
+                )
+
+            assertThat(result.bestDiscovery.map { it.id }).containsExactly("fresh-d", "shown-d").inOrder()
+            assertThat(result.bestMemory.map { it.id }).containsExactly("fresh-m", "shown-m").inOrder()
+        }
+
+    @Test
+    fun `a thin refresh places fresh items ahead of backfilled on-screen items`() =
+        runTest {
+            val built =
+                lanes(
+                    discovery = (1..5).map { video("d$it", channelId = "ch$it") },
+                )
+            val onScreen = setOf("d1", "d2", "d3")
+
+            val mix = assembleHomeFeed(built, onScreenIds = onScreen, subCount = 0, totalInteractions = 0)
+            val ids = mix.videos.map { it.id }
+
+            assertThat(ids.take(2)).containsExactly("d4", "d5")
+            assertThat(ids).containsAtLeastElementsIn(onScreen)
+        }
+
+    @Test
+    fun `HomeFeedCache updateInPlace preserves timestamp and invalidates on adaptationVersion drift`() {
+        HomeFeedCache.clear()
+        val initial = listOf(video("v1", channelId = "c1"), video("v2", channelId = "c2"))
+        HomeFeedCache.update(initial, emptyList(), newAdaptationVersion = 7L)
+        val ts = HomeFeedCache.timestamp
+
+        assertThat(HomeFeedCache.isFresh(currentAdaptationVersion = 7L)).isTrue()
+        assertThat(HomeFeedCache.isFresh(currentAdaptationVersion = 8L)).isFalse()
+
+        HomeFeedCache.updateInPlace(listOf(video("v2", channelId = "c2")), emptyList())
+        assertThat(HomeFeedCache.timestamp).isEqualTo(ts)
+        assertThat(HomeFeedCache.adaptationVersion).isEqualTo(7L)
+        HomeFeedCache.clear()
+    }
 }

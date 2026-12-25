@@ -67,7 +67,24 @@ class HomeDiscoveryParamsPolicyTest {
     }
 
     @Test
-    fun `loadMoreParams alternates fresh upload filters and null across slots and refresh epochs`() {
+    fun `wave1Params rotates across four distinct freshness and sort slices`() {
+        val epochs =
+            (0 until 4).map { epoch ->
+                (0 until 6).map { HomeDiscoveryParamsPolicy.wave1Params(it, forceRefresh = true, refreshEpoch = epoch) }
+            }
+
+        assertThat(epochs.toSet()).hasSize(4)
+        assertThat(epochs.flatten()).containsAtLeast(
+            null,
+            HomeDiscoveryParamsPolicy.THIS_MONTH_PARAMS,
+            HomeDiscoveryParamsPolicy.THIS_WEEK_PARAMS,
+            HomeDiscoveryParamsPolicy.RECENT_VIEW_COUNT_PARAMS,
+            HomeDiscoveryParamsPolicy.TODAY_PARAMS,
+        )
+    }
+
+    @Test
+    fun `loadMoreParams rotates fresh upload and sort filters with null across slots and refresh epochs`() {
         val epoch0 = (0 until 4).map { HomeDiscoveryParamsPolicy.loadMoreParams(slot = it, refreshEpoch = 0) }
         val epoch1 = (0 until 4).map { HomeDiscoveryParamsPolicy.loadMoreParams(slot = it, refreshEpoch = 1) }
 
@@ -82,7 +99,7 @@ class HomeDiscoveryParamsPolicyTest {
             .containsExactly(
                 HomeDiscoveryParamsPolicy.THIS_WEEK_PARAMS,
                 null,
-                HomeDiscoveryParamsPolicy.THIS_MONTH_PARAMS,
+                HomeDiscoveryParamsPolicy.RECENT_VIEW_COUNT_PARAMS,
                 null,
             ).inOrder()
     }

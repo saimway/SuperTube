@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -31,7 +33,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.aedev.flow.R
@@ -61,8 +62,11 @@ private val SubscribeToggleBorder = 1.dp
 private val SoundBarWidth = 2.dp
 private val SoundBarMinHeight = 4.dp
 private val SoundBarMaxHeight = 12.dp
+private val SoundPillHorizontalPadding = 10.dp
+private val SoundPillVerticalPadding = 5.dp
 
 /** Channel, title, views and date, the video the reel links to, and the sound it plays, down a reel's left edge. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ShortsMetadataOverlay(
     short: ShortVideo,
@@ -94,8 +98,7 @@ internal fun ShortsMetadataOverlay(
             Spacer(modifier = Modifier.width(ChannelRowSpacing))
             Text(
                 text = short.channelName,
-                style = MaterialTheme.typography.titleMedium.copy(shadow = ShortsOverlayDefaults.TextShadow),
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMediumEmphasized.copy(shadow = ShortsOverlayDefaults.TextShadow),
                 color = PlayerScrimContent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -239,21 +242,29 @@ private fun ShortsSoundPill(
     title: String,
     animate: Boolean,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        PlayingWaveform(
-            color = PlayerScrimContent,
-            animate = animate,
-            barWidth = SoundBarWidth,
-            minBarHeight = SoundBarMinHeight,
-            maxBarHeight = SoundBarMaxHeight,
-        )
-        Spacer(modifier = Modifier.width(SoundPillSpacing))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium.copy(shadow = ShortsOverlayDefaults.TextShadow),
-            color = PlayerScrimContent,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    Surface(
+        shape = CircleShape,
+        color = PlayerScrimPanel,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = SoundPillHorizontalPadding, vertical = SoundPillVerticalPadding),
+        ) {
+            PlayingWaveform(
+                color = PlayerScrimContent,
+                animate = animate,
+                barWidth = SoundBarWidth,
+                minBarHeight = SoundBarMinHeight,
+                maxBarHeight = SoundBarMaxHeight,
+            )
+            Spacer(modifier = Modifier.width(SoundPillSpacing))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                color = PlayerScrimContent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

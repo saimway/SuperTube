@@ -112,17 +112,25 @@ object ThumbnailUrlResolver {
         return buildHighQualityYoutubeThumbnail(resolvedVideoId).ifEmpty { raw }
     }
 
+    const val MUSIC_THUMBNAIL_LIST_SIZE = 256
+    const val MUSIC_THUMBNAIL_CARD_SIZE = 544
+    const val MUSIC_THUMBNAIL_HERO_SIZE = 1080
+
     fun resolveMusicThumbnail(
         videoId: String,
         rawUrl: String?,
-        size: Int = 1080,
+        size: Int = MUSIC_THUMBNAIL_HERO_SIZE,
     ): String {
-        val raw = rawUrl?.trim().orEmpty()
+        val raw = normalizeProtocolRelative(rawUrl)
         val id = videoId.trim()
 
         if (raw.isEmpty()) return buildHighQualityYoutubeThumbnail(id)
 
         return when {
+            isDeviceUri(raw) -> {
+                raw
+            }
+
             isYoutubeVideoThumbnail(raw) -> {
                 normalizeVideoThumbnail(id, raw)
             }
@@ -135,6 +143,63 @@ object ThumbnailUrlResolver {
                 raw
             }
         }
+    }
+
+    /**
+     * Ordered music artwork candidates, crispest first, ending with safe lower-res fallbacks so
+     * upgraded `i.ytimg.com` video songs (`hq720.jpg` -> `sddefault.jpg` -> `hqdefault.jpg`) or
+     * resized Google CDN covers never fail blank on older tracks.
+     */
+    fun resolveMusicThumbnailCandidates(
+        videoId: String,
+        rawUrl: String?,
+        size: Int = MUSIC_THUMBNAIL_CARD_SIZE,
+    ): List<String> {
+        val raw = normalizeProtocolRelative(rawUrl)
+        val id = videoId.trim()
+
+        if (raw.isNotEmpty() && isDeviceUri(raw)) return listOf(raw)
+
+        if (raw.isEmpty()) {
+            if (id.isEmpty() || LocalMediaIds.isLocal(id)) return emptyList()
+            return listOf("hq720", "sddefault", "hqdefault").map { tier -> "https://i.ytimg.com/vi/$id/$tier.jpg" }
+        }
+
+        val candidates =
+            when {
+                isYoutubeVideoThumbnail(raw) -> {
+                    val resolvedId = resolveYoutubeThumbnailVideoId(id, raw)
+                    if (resolvedId.isNotEmpty() && !LocalMediaIds.isLocal(resolvedId)) {
+                        listOf(
+                            "https://i.ytimg.com/vi/$resolvedId/hq720.jpg",
+                            "https://i.ytimg.com/vi/$resolvedId/sddefault.jpg",
+                            "https://i.ytimg.com/vi/$resolvedId/hqdefault.jpg",
+                            raw,
+                        )
+                    } else {
+                        listOf(raw)
+                    }
+                }
+
+                raw.contains("googleusercontent.com") || raw.contains("ggpht.com") -> {
+                    listOf(resizeImageThumbnail(raw, size, size), raw)
+                }
+
+                else -> {
+                    listOf(
+                        raw,
+                        buildHighQualityYoutubeThumbnail(id),
+                        buildFallbackYoutubeThumbnail(id),
+                    )
+                }
+            }
+
+        return candidates.filter { it.isNotBlank() }.distinct()
+    }
+
+    private fun normalizeProtocolRelative(rawUrl: String?): String {
+        val raw = rawUrl?.trim().orEmpty()
+        return if (raw.startsWith("//")) "https:$raw" else raw
     }
 
     fun resolveChannelBanner(
@@ -284,7 +349,7 @@ object ThumbnailUrlResolver {
         width: Int? = null,
         height: Int? = null,
     ): String {
-        val raw = rawUrl?.trim().orEmpty()
+        val raw = normalizeProtocolRelative(rawUrl)
         if (raw.isEmpty() || (width == null && height == null)) return raw
 
         val isGoogleCdn = raw.contains("googleusercontent.com") || raw.contains("ggpht.com")

@@ -56,6 +56,7 @@ import io.github.aedev.flow.ui.components.shared.flowGridCellWidth
 import io.github.aedev.flow.ui.components.shared.flowGridColumns
 import io.github.aedev.flow.ui.components.shared.flowLaneItemWidth
 import io.github.aedev.flow.ui.theme.Dimensions
+import io.github.aedev.flow.utils.ThumbnailUrlResolver
 
 private val ArtistPortraitSize = 84.dp
 private val SeedThumbnailSize = 40.dp
@@ -122,7 +123,7 @@ fun MusicTrackCardShelf(
                 MusicCollectionCard(
                     title = track.title,
                     subtitle = trackSubtitle(track),
-                    thumbnailUrl = track.thumbnailUrl,
+                    thumbnailUrl = track.cardThumbnailUrl,
                     thumbnailHeight = thumbnailHeight,
                     shape = if (isArtist) artistShape else MaterialTheme.shapes.large,
                     horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start,
@@ -193,7 +194,7 @@ fun MusicCollectionShelf(
         MusicCollectionCard(
             title = collection.title,
             subtitle = collectionSubtitle(collection),
-            thumbnailUrl = collection.thumbnailUrl,
+            thumbnailUrl = collection.cardThumbnailUrl,
             thumbnailHeight = thumbnailHeight,
             onClick = { onCollectionClick(collection) },
             onLongClick = { onCollectionMenu(collection) },
@@ -228,7 +229,12 @@ fun <T> MusicArtistShelf(
         MusicCollectionCard(
             title = name(artist),
             subtitle = subtitle(artist),
-            thumbnailUrl = thumbnailUrl(artist),
+            thumbnailUrl =
+                ThumbnailUrlResolver.resolveMusicThumbnail(
+                    "",
+                    thumbnailUrl(artist),
+                    ThumbnailUrlResolver.MUSIC_THUMBNAIL_CARD_SIZE,
+                ),
             thumbnailHeight = ArtistPortraitSize,
             shape = artistShape,
             horizontalAlignment = Alignment.CenterHorizontally,

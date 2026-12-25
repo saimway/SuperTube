@@ -220,6 +220,7 @@ class MusicViewModel
                         val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
                         val hidden = musicBrain.hiddenArtists.value
                         val avoidedLangs = musicBrain.avoidedLanguagesSnapshot()
+
                         fun MusicTrack.shouldDrop(): Boolean =
                             videoId in skippedIds ||
                                 artistIdentityKeys().any { it in hidden } ||
@@ -397,15 +398,20 @@ class MusicViewModel
             val ytListenAgain: List<MusicTrack>,
         )
 
-        private val shelfAutoRefreshCooldownMs = 15L * 60L * 1000L
+        private val shelfAutoRefreshCooldownMs = 8L * 60L * 1000L
+
         @Volatile
         private var lastQuickPicksBuildMs = 0L
+
         @Volatile
         private var lastQuickPicksUsedDiscoveryOnly = false
+
         @Volatile
         private var lastSpeedDialBuildMs = 0L
+
         @Volatile
         private var lastSpeedDialCoreSize = -1
+
         @Volatile
         private var lastSpeedDialFavoriteIds: Set<String> = emptySet()
         private val ytListenAgainCache = MutableStateFlow<List<MusicTrack>>(emptyList())
@@ -835,6 +841,7 @@ class MusicViewModel
                 val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
                 val hidden = musicBrain.hiddenArtists.value
                 val avoidedLangs = musicBrain.avoidedLanguagesSnapshot()
+
                 fun MusicTrack.isAllowedOnShelf(): Boolean =
                     videoId.isNotBlank() &&
                         videoId !in skippedIds &&
@@ -875,7 +882,10 @@ class MusicViewModel
                 _uiState.update {
                     val existingOnRepeat = it.onRepeatTracks.filter { track -> track.isAllowedOnShelf() }
                     val existingRotation = it.rotationTracks.filter { track -> track.videoId !in onRepeatIds && track.isAllowedOnShelf() }
-                    val existingRediscover = it.rediscoverTracks.filter { track -> track.videoId !in onRepeatIds && track.isAllowedOnShelf() }
+                    val existingRediscover =
+                        it.rediscoverTracks.filter { track ->
+                            track.videoId !in onRepeatIds && track.isAllowedOnShelf()
+                        }
                     val existingDeepCuts = it.deepCutTracks.filter { track -> track.videoId !in onRepeatIds && track.isAllowedOnShelf() }
                     it.copy(
                         onRepeatTracks = if (onRepeat.size >= 2) onRepeat else existingOnRepeat,

@@ -1,6 +1,7 @@
 package io.github.aedev.flow.ui.components.shared
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -38,7 +39,6 @@ import io.github.aedev.flow.ui.components.shared.card.VideoCardDefaults
 import io.github.aedev.flow.ui.components.shared.card.rememberOriginalTitle
 import io.github.aedev.flow.ui.components.shared.quickactions.VideoQuickActionsBottomSheet
 import io.github.aedev.flow.ui.components.shared.quickactions.sharedQuickActionsViewModel
-import io.github.aedev.flow.ui.theme.extendedColors
 import io.github.aedev.flow.utils.formatViewCount
 
 /** The one size every Shorts grid and strip agrees on, so cells line up across screens. */
@@ -58,9 +58,10 @@ object ShortCardDefaults {
 }
 
 private val TitleSpacing = 8.dp
+private val MetadataSpacing = 2.dp
 
 /**
- * A portrait reel card: poster, title, view count. Long-pressing opens the video quick actions.
+ * A portrait reel card: poster, title, channel and view count. Long-pressing opens the video quick actions.
  * The channel Shorts grid, search, history, the library shelves and the home strip all draw this
  * one card; a grid passes `Modifier.fillMaxWidth()` and a strip keeps the default width.
  */
@@ -79,13 +80,21 @@ fun MediaShortCard(
     val deArrowTitle = rememberDeArrowResult(video, preferences.deArrowEnabled, useRandomFrame = false)?.title
     val originalTitle = rememberOriginalTitle(video.id, preferences.originalTitlesEnabled && deArrowTitle == null)
     val title = deArrowTitle ?: originalTitle ?: video.title
+    val posterShape = MaterialTheme.shapes.extraLarge
+    val viewsLabel = stringResource(R.string.views_template, formatViewCount(video.viewCount))
+    val metadataText =
+        if (video.channelName.isNotBlank()) {
+            stringResource(R.string.settings_value_pair, video.channelName, viewsLabel)
+        } else {
+            viewsLabel
+        }
     Column(
         modifier =
             modifier
                 .pressScale(interactionSource)
                 .combinedClickable(
                     interactionSource = interactionSource,
-                    indication = ripple(),
+                    indication = ripple(focusRingShape = posterShape),
                     onLongClick = { showQuickActions = true },
                     onClick = onClick,
                 ),
@@ -95,9 +104,13 @@ fun MediaShortCard(
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(ShortCardDefaults.ASPECT_RATIO)
-                    .clip(MaterialTheme.shapes.large)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .thumbnailGradientOverlay(),
+                    .clip(posterShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f),
+                        shape = posterShape,
+                    ).thumbnailGradientOverlay(),
         ) {
             VideoThumbnailImage(
                 videoId = video.id,
@@ -117,14 +130,17 @@ fun MediaShortCard(
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
         )
+        Spacer(modifier = Modifier.height(MetadataSpacing))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = stringResource(R.string.views_template, formatViewCount(video.viewCount)),
+                text = metadataText,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.extendedColors.textSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             trailingContent?.invoke()

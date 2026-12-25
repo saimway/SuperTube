@@ -158,4 +158,63 @@ class ThumbnailUrlResolverTest {
         assertThat(ThumbnailUrlResolver.resolveCommunityPostImage("//yt3.ggpht.com/abc", uncropped = true))
             .isEqualTo("https://yt3.ggpht.com/abc=w2048")
     }
+
+    @Test
+    fun `music candidates upgrade google cdn thumbnails and keep raw fallback`() {
+        val raw = "https://lh3.googleusercontent.com/cover=w120-h120-l90-rj"
+
+        val candidates = ThumbnailUrlResolver.resolveMusicThumbnailCandidates(VIDEO_ID, raw)
+
+        assertThat(candidates)
+            .containsExactly(
+                "https://lh3.googleusercontent.com/cover=w544-h544-l90-rj",
+                raw,
+            ).inOrder()
+    }
+
+    @Test
+    fun `music candidates normalize protocol-relative google cdn thumbnails`() {
+        val raw = "//lh3.googleusercontent.com/cover=w60-h60-l90-rj"
+
+        val candidates = ThumbnailUrlResolver.resolveMusicThumbnailCandidates(VIDEO_ID, raw)
+
+        assertThat(candidates.first()).isEqualTo("https://lh3.googleusercontent.com/cover=w544-h544-l90-rj")
+        assertThat(candidates).contains("https://lh3.googleusercontent.com/cover=w60-h60-l90-rj")
+    }
+
+    @Test
+    fun `music candidates upgrade ytimg sqp urls with safe fallback chain`() {
+        val raw = "https://i.ytimg.com/vi/$VIDEO_ID/hqdefault.jpg?sqp=abc123&rs=def"
+
+        val candidates = ThumbnailUrlResolver.resolveMusicThumbnailCandidates(VIDEO_ID, raw)
+
+        assertThat(candidates)
+            .containsExactly(
+                "https://i.ytimg.com/vi/$VIDEO_ID/hq720.jpg",
+                "https://i.ytimg.com/vi/$VIDEO_ID/sddefault.jpg",
+                "https://i.ytimg.com/vi/$VIDEO_ID/hqdefault.jpg",
+                raw,
+            ).inOrder()
+    }
+
+    @Test
+    fun `music candidates preserve device uris untouched`() {
+        val contentUri = "content://media/external/images/media/42"
+        val fileUri = "file:///storage/emulated/0/cover.jpg"
+
+        assertThat(ThumbnailUrlResolver.resolveMusicThumbnailCandidates(VIDEO_ID, contentUri)).containsExactly(contentUri)
+        assertThat(ThumbnailUrlResolver.resolveMusicThumbnailCandidates(VIDEO_ID, fileUri)).containsExactly(fileUri)
+    }
+
+    @Test
+    fun `music candidates build fallback chain when raw url is blank`() {
+        val candidates = ThumbnailUrlResolver.resolveMusicThumbnailCandidates(VIDEO_ID, "")
+
+        assertThat(candidates)
+            .containsExactly(
+                "https://i.ytimg.com/vi/$VIDEO_ID/hq720.jpg",
+                "https://i.ytimg.com/vi/$VIDEO_ID/sddefault.jpg",
+                "https://i.ytimg.com/vi/$VIDEO_ID/hqdefault.jpg",
+            ).inOrder()
+    }
 }

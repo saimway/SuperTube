@@ -60,6 +60,10 @@ class ShortsFeedRepository
         private val lock = Mutex()
         private var pager: ShortsFeedPager? = null
         private var openedAtMillis = 0L
+
+        @Volatile
+        private var lastObservedAdaptationVersion = FlowNeuroEngine.adaptationVersion.value
+
         @Volatile
         private var isForcedFresh = false
         private val scope = CoroutineScope(SupervisorJob() + PerformanceDispatcher.diskIO)
@@ -75,6 +79,15 @@ class ShortsFeedRepository
                     val existing = pager
                     val freshWindow = System.currentTimeMillis() - openedAtMillis < FEED_TTL_MS
                     if (seedVideoId == null && existing != null && !isForcedFresh && freshWindow) {
+                        val currentVersion = FlowNeuroEngine.adaptationVersion.value
+                        if (currentVersion != lastObservedAdaptationVersion) {
+                            lastObservedAdaptationVersion = currentVersion
+                            val exclusions = feedExclusions()
+                            existing.adaptInRealTime(
+                                shouldDrop = { exclusions.hidesFromRecommendations(it.toVideo()) },
+                                rerank = true,
+                            )
+                        }
                         val page = existing.nextPage()
                         if (page.isNotEmpty()) return@withLock page
                     }
@@ -86,6 +99,7 @@ class ShortsFeedRepository
                     }
                     pager = fresh
                     openedAtMillis = System.currentTimeMillis()
+                    lastObservedAdaptationVersion = FlowNeuroEngine.adaptationVersion.value
                     fresh.open(seedVideoId).also { saveReserve(fresh) }
                 }
             }
@@ -93,6 +107,15 @@ class ShortsFeedRepository
         suspend fun nextPage(): List<ShortVideo> =
             withContext(PerformanceDispatcher.networkIO) {
                 val current = lock.withLock { pager } ?: return@withContext openFeed(null)
+                val currentVersion = FlowNeuroEngine.adaptationVersion.value
+                if (currentVersion != lastObservedAdaptationVersion) {
+                    lastObservedAdaptationVersion = currentVersion
+                    val exclusions = feedExclusions()
+                    current.adaptInRealTime(
+                        shouldDrop = { exclusions.hidesFromRecommendations(it.toVideo()) },
+                        rerank = true,
+                    )
+                }
                 current.nextPage().also { saveReserve(current) }
             }
 
@@ -146,9 +169,11 @@ class ShortsFeedRepository
         suspend fun adaptInRealTime(
             shouldDrop: (ShortVideo) -> Boolean,
             rerank: Boolean = false,
+            aggressivePivot: Boolean = false,
         ) {
             val active = lock.withLock { pager } ?: return
-            active.adaptInRealTime(shouldDrop, rerank)
+            lastObservedAdaptationVersion = FlowNeuroEngine.adaptationVersion.value
+            active.adaptInRealTime(shouldDrop, rerank, aggressivePivot)
             saveReserve(active)
         }
 

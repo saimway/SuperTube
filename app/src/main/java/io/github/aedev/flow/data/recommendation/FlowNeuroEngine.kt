@@ -30,6 +30,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -133,6 +137,15 @@ class FlowNeuroEngine internal constructor(
 
         @Volatile
         private var instance: FlowNeuroEngine? = null
+
+        private val _adaptationVersion = MutableStateFlow(0L)
+
+        /** Monotonic counter incremented whenever the engine learns or updates a preference. */
+        val adaptationVersion: StateFlow<Long> = _adaptationVersion.asStateFlow()
+
+        private fun notifyAdaptation() {
+            _adaptationVersion.update { it + 1L }
+        }
 
         fun getInstance(context: Context): FlowNeuroEngine =
             instance ?: synchronized(this) {
@@ -459,12 +472,15 @@ class FlowNeuroEngine internal constructor(
     // Session tracking
     @Volatile
     private var sessionStartTime: Long = System.currentTimeMillis()
+
     @Volatile
     private var lastSessionActivityTime: Long = sessionStartTime
+
     @Volatile
     private var sessionVideoCount: Int = 0
     private val channelProfileVersion = ConcurrentHashMap<String, Int>()
     private val clustersCacheLock = Any()
+
     @Volatile
     private var coWatchRevision: Long = 0L
     private var cachedClusters: CachedClusters? = null
@@ -489,14 +505,19 @@ class FlowNeuroEngine internal constructor(
     // Channels passively profiled from upload titles this session (once each).
     private val passiveProfiledChannels = HashSet<String>()
     private val sessionTopicHistory = mutableListOf<String>()
+
     @Volatile
     private var explicitCravingTopic: String? = null
+
     @Volatile
     private var explicitCravingIntensity: Float = 0.0f
+
     @Volatile
     private var explicitCravingExpiresAt: Long = 0L
+
     @Volatile
     private var shortsConsecutiveSkips: Int = 0
+
     @Volatile
     private var lastDwelledShortId: String? = null
     private val recentInteractions = mutableListOf<MomentumEntry>()
@@ -966,6 +987,7 @@ class FlowNeuroEngine internal constructor(
             channelProfileVersion.clear()
             synchronized(clustersCacheLock) { cachedClusters = null }
         }
+        notifyAdaptation()
     }
 
     suspend fun resetSession() {
@@ -985,6 +1007,7 @@ class FlowNeuroEngine internal constructor(
         explicitCravingTopic = null
         explicitCravingIntensity = 0.0f
         explicitCravingExpiresAt = 0L
+        shortsConsecutiveSkips = 0
         impressionCache.clear()
         recentInteractions.clear()
         discoveryRound = 0
@@ -1095,6 +1118,7 @@ class FlowNeuroEngine internal constructor(
                 )
             storage.save(deepFlowBookkeeping.persistable(currentUserBrain))
         }
+        notifyAdaptation()
     }
 
     private fun scrubTopicFromVector(
@@ -1119,6 +1143,7 @@ class FlowNeuroEngine internal constructor(
                 )
             storage.save(deepFlowBookkeeping.persistable(currentUserBrain))
         }
+        notifyAdaptation()
     }
 
     suspend fun getBlockedChannels(): Set<String> = withBrainLock { currentUserBrain.blockedChannels }
@@ -1140,6 +1165,7 @@ class FlowNeuroEngine internal constructor(
                 )
             storage.save(deepFlowBookkeeping.persistable(currentUserBrain))
         }
+        notifyAdaptation()
     }
 
     suspend fun unblockChannel(channelId: String) {
@@ -1150,6 +1176,7 @@ class FlowNeuroEngine internal constructor(
                 )
             storage.save(deepFlowBookkeeping.persistable(currentUserBrain))
         }
+        notifyAdaptation()
     }
 
     // =================================================
@@ -1756,6 +1783,7 @@ class FlowNeuroEngine internal constructor(
                 )
             storage.save(deepFlowBookkeeping.persistable(currentUserBrain))
         }
+        notifyAdaptation()
     }
 
     /**
@@ -1806,7 +1834,7 @@ class FlowNeuroEngine internal constructor(
 
         val recentTopics =
             synchronized(sessionTopicHistory) {
-                sessionTopicHistory.takeLast(10)
+                sessionTopicHistory.takeLast(6)
             }
         if (recentTopics.isEmpty()) {
             return SessionIntent(
@@ -1826,7 +1854,12 @@ class FlowNeuroEngine internal constructor(
         if (topTopic != null && count >= 2) {
             val isRejected = NeuroScoring.hasActiveTopicRejection(topTopic, brain.rejectionPatterns, now)
             if (!isRejected) {
-                val intensity = (count.toFloat() / recentTopics.size.toFloat()).coerceIn(0f, 1f)
+                val ratio = (count.toFloat() / recentTopics.size.toFloat()).coerceIn(0f, 1f)
+                val backToBack =
+                    recentTopics.size >= 2 &&
+                        recentTopics[recentTopics.lastIndex] == topTopic &&
+                        recentTopics[recentTopics.lastIndex - 1] == topTopic
+                val intensity = if (backToBack) maxOf(ratio, 0.55f) else ratio
                 return SessionIntent(
                     consecutiveSkips = skips,
                     activeCravingTopic = topTopic,
@@ -2691,17 +2724,29 @@ class FlowNeuroEngine internal constructor(
             if (videoVector.topics.isEmpty()) return@withBrainLock
 
             val dwellSeconds = (dwellMs / 1000.0).coerceIn(1.0, 30.0)
-            var dwellRate = (dwellSeconds / 100.0).coerceIn(0.02, 0.18)
+            var dwellStrength = (dwellSeconds / 10.0).coerceIn(0.3, 1.8)
             if (isTopicStopping) {
-                dwellRate = (dwellRate * 1.5).coerceAtMost(0.25)
+                dwellStrength = (dwellStrength * 1.4).coerceAtMost(2.2)
             }
 
-            val updatedShortsVector =
-                NeuroVectorMath.adjustVector(
+            var updatedShortsVector =
+                NeuroVectorMath.learn(
                     currentUserBrain.shortsVector,
-                    videoVector,
-                    dwellRate,
+                    NeuroVectorMath.phraseFirst(videoVector),
+                    dwellStrength,
+                    NeuroVectorMath.SHORTS,
+                    scalarRate = 0.08 * dwellStrength,
                 )
+            if (isTopicStopping || dwellSeconds >= 6.0) {
+                updatedShortsVector =
+                    NeuroVectorMath.plantTopics(
+                        updatedShortsVector,
+                        videoVector,
+                        NeuroScoring.TOPIC_ACQUISITION_FLOOR,
+                        NeuroScoring.TOPIC_ACQUISITION_TOP_K,
+                        tokenizer.plantFilter(video, idfSnapshot, ownDocuments = if (isDocumentCounted(video.id)) 1 else 0),
+                    )
+            }
 
             val primaryTopic = videoVector.topics.maxByOrNull { it.value }?.key
 
@@ -2727,6 +2772,7 @@ class FlowNeuroEngine internal constructor(
                 )
             scheduleDebouncedSave()
         }
+        notifyAdaptation()
     }
 
     // =================================================
@@ -2876,23 +2922,50 @@ class FlowNeuroEngine internal constructor(
                 }
             }
 
-            // 1b. Shorts-specific vector (not dampened by SHORTS_LEARNING_PENALTY)
+            // 1b. Shorts-specific vector (uses SHORTS horizon so new topics survive and adapt fast)
             val newShortsVector =
                 if (video.isShort) {
-                    val shortsRate =
-                        when (interactionType) {
-                            InteractionType.CLICK -> 0.08
-                            InteractionType.LIKED -> 0.20
-                            InteractionType.SAVED -> 0.15
-                            InteractionType.WATCHED -> 0.10 * percentWatched
-                            InteractionType.SKIPPED -> -0.12
-                            InteractionType.DISLIKED -> -0.30
+                    val isNegativeShort = interactionType == InteractionType.SKIPPED || interactionType == InteractionType.DISLIKED
+                    if (isNegativeShort) {
+                        val negRate = if (interactionType == InteractionType.DISLIKED) -0.45 else -0.22
+                        NeuroVectorMath.adjustVector(
+                            currentUserBrain.shortsVector,
+                            videoVector,
+                            negRate,
+                        )
+                    } else {
+                        val shortsStrength =
+                            when (interactionType) {
+                                InteractionType.CLICK -> 0.25
+                                InteractionType.LIKED -> 1.6
+                                InteractionType.SAVED -> 1.3
+                                InteractionType.WATCHED -> (0.75 + 0.85 * percentWatched).coerceIn(0.4, 1.8)
+                                else -> 0.0
+                            }
+                        var updated =
+                            NeuroVectorMath.learn(
+                                currentUserBrain.shortsVector,
+                                NeuroVectorMath.phraseFirst(videoVector),
+                                shortsStrength,
+                                NeuroVectorMath.SHORTS,
+                                scalarRate = 0.08 * shortsStrength,
+                            )
+                        val strongShortPositive =
+                            interactionType == InteractionType.LIKED ||
+                                interactionType == InteractionType.SAVED ||
+                                (interactionType == InteractionType.WATCHED && percentWatched >= 0.60f)
+                        if (strongShortPositive) {
+                            updated =
+                                NeuroVectorMath.plantTopics(
+                                    updated,
+                                    videoVector,
+                                    NeuroScoring.TOPIC_ACQUISITION_FLOOR,
+                                    NeuroScoring.TOPIC_ACQUISITION_TOP_K,
+                                    tokenizer.plantFilter(video, idfSnapshot, ownDocuments = if (isDocumentCounted(video.id)) 1 else 0),
+                                )
                         }
-                    NeuroVectorMath.adjustVector(
-                        currentUserBrain.shortsVector,
-                        videoVector,
-                        shortsRate,
-                    )
+                        updated
+                    }
                 } else {
                     currentUserBrain.shortsVector
                 }
@@ -2953,7 +3026,9 @@ class FlowNeuroEngine internal constructor(
                         shortsConsecutiveSkips = 0
                     }
 
-                    else -> Unit
+                    else -> {
+                        Unit
+                    }
                 }
             }
 
@@ -3288,6 +3363,46 @@ class FlowNeuroEngine internal constructor(
                 }
             cachedAvoidedLanguages = NeuroLanguages.avoidedLanguageSet(updatedLanguagePenalties, interactionNow)
 
+            val unlockedStaleQueries =
+                if (
+                    interactionType == InteractionType.LIKED ||
+                    interactionType == InteractionType.SAVED ||
+                    (interactionType == InteractionType.WATCHED && percentWatched >= 0.70f)
+                ) {
+                    val engagedTokens =
+                        videoVector.topics.keys
+                            .asSequence()
+                            .flatMap { NeuroScoring.stripDomainTag(it).lowercase().split(' ') }
+                            .filter(NeuroText::isTopicSized)
+                            .toSet()
+                    if (engagedTokens.isEmpty() || currentUserBrain.staleQueries.isEmpty()) {
+                        currentUserBrain.staleQueries
+                    } else {
+                        currentUserBrain.staleQueries.filterKeys { staleKey ->
+                            staleKey.split('|').none { token -> token in engagedTokens }
+                        }
+                    }
+                } else {
+                    currentUserBrain.staleQueries
+                }
+
+            if (interactionType == InteractionType.LIKED || interactionType == InteractionType.SAVED) {
+                val cravingCandidate =
+                    videoVector.topics.entries
+                        .asSequence()
+                        .filter { (key, _) -> NeuroText.isTopicSized(NeuroScoring.stripDomainTag(key)) }
+                        .maxByOrNull { it.value }
+                        ?.key
+                if (
+                    cravingCandidate != null &&
+                    !NeuroScoring.hasActiveTopicRejection(cravingCandidate, newRejectionPatterns, interactionNow)
+                ) {
+                    explicitCravingTopic = cravingCandidate
+                    explicitCravingIntensity = if (interactionType == InteractionType.LIKED) 0.85f else 0.75f
+                    explicitCravingExpiresAt = interactionNow + (20 * 60 * 1000L)
+                }
+            }
+
             currentUserBrain =
                 currentUserBrain.copy(
                     globalVector = newGlobal,
@@ -3342,6 +3457,7 @@ class FlowNeuroEngine internal constructor(
                     topicEvidence = newTopicEvidence,
                     tagAffinities = newTagAffinities,
                     rejectionPatterns = newRejectionPatterns,
+                    staleQueries = unlockedStaleQueries,
                     channelMemory =
                         if (interactionType == InteractionType.DISLIKED) {
                             ChannelMemory.recordRejection(
@@ -3356,6 +3472,9 @@ class FlowNeuroEngine internal constructor(
                 )
 
             scheduleDebouncedSave()
+        }
+        if (interactionType != InteractionType.CLICK) {
+            notifyAdaptation()
         }
     }
 
@@ -3416,6 +3535,7 @@ class FlowNeuroEngine internal constructor(
             }
             scheduleDebouncedSave()
         }
+        notifyAdaptation()
     }
 
     /**
@@ -3437,6 +3557,7 @@ class FlowNeuroEngine internal constructor(
                 )
             scheduleDebouncedSave()
         }
+        notifyAdaptation()
     }
 
     // =================================================

@@ -27,11 +27,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
+import io.github.aedev.flow.ui.components.music.common.MusicArtworkImage
 import io.github.aedev.flow.ui.components.music.common.MusicNowPlayingOverlay
 import io.github.aedev.flow.ui.components.music.common.isTrackPlaying
 import io.github.aedev.flow.ui.components.shared.DownloadedBadge
 import io.github.aedev.flow.ui.components.shared.titleMarquee
+import io.github.aedev.flow.utils.ThumbnailUrlResolver
 
 val MusicHeroCaptionHeight = 60.dp
 
@@ -79,8 +80,10 @@ fun MusicHeroCard(
             if (artwork != null) {
                 artwork()
             } else {
-                AsyncImage(
-                    model = thumbnailUrl,
+                MusicArtworkImage(
+                    thumbnailUrl = thumbnailUrl,
+                    mediaId = mediaId.orEmpty(),
+                    targetSize = ThumbnailUrlResolver.MUSIC_THUMBNAIL_HERO_SIZE,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

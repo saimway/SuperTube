@@ -39,24 +39,25 @@ internal class NeuroDiscovery(
         private const val SEARCH_ONLY_DISCOVERY_TTL_MS = 48L * 3_600_000L
 
         /** What Home searches before anything is learned or picked; never recorded as learned (#907). */
-        val STARTER_QUERIES = listOf(
-            "Technology",
-            "Science",
-            "Documentary",
-            "Engineering",
-            "Nature",
-            "Space Exploration",
-            "Productivity",
-            "Architecture",
-            "Filmmaking",
-            "Computer Science",
-            "Wildlife",
-            "Physics",
-            "History",
-            "Innovation",
-            "Woodworking",
-            "Astronomy",
-        )
+        val STARTER_QUERIES =
+            listOf(
+                "Technology",
+                "Science",
+                "Documentary",
+                "Engineering",
+                "Nature",
+                "Space Exploration",
+                "Productivity",
+                "Architecture",
+                "Filmmaking",
+                "Computer Science",
+                "Wildlife",
+                "Physics",
+                "History",
+                "Innovation",
+                "Woodworking",
+                "Astronomy",
+            )
         private const val SPECIFIC_QUERY_MAX_WORDS = 4
         private const val QUERY_MIN_SPECIFICITY = 0.65
 
@@ -371,7 +372,8 @@ internal class NeuroDiscovery(
     // Used sparingly, only when a clear preference exists.
     // ═══════════════════════════════════════════════
 
-    private val freshnessWords = listOf("2025", "2026", "new", "latest")
+    private fun freshnessWords(currentYear: Int): List<String> =
+        listOf(currentYear.toString(), (currentYear - 1).toString(), "new", "latest")
 
     private val longFormWords =
         listOf(
@@ -634,12 +636,13 @@ internal class NeuroDiscovery(
         if (!forShorts) addFormatQueries(queries, selection, brain, persona, isMatureBrain, now)
         addExplorationQueries(queries, brain, now)
         if (isMatureBrain) addPreferredTopicAnchors(queries, brain, now)
+        if (!forShorts) addRecentInterestQueries(queries, brain, blocked, now)
         if (forShorts && brain.shortsVector.topics.isNotEmpty()) {
             brain.shortsVector.topics.entries
                 .asSequence()
-                .filter { it.value >= 0.08 && isSubstantialTopic(it.key) }
+                .filter { it.value >= 0.05 && isSubstantialTopic(it.key) }
                 .sortedByDescending { it.value }
-                .take(3)
+                .take(4)
                 .forEach { (topic, weight) ->
                     val name = NeuroScoring.stripDomainTag(topic)
                     if (!isBlockedTopicTerm(name, blocked) &&
@@ -649,7 +652,7 @@ internal class NeuroDiscovery(
                             DiscoveryQuery(
                                 query = buildNaturalQuery(name, brain),
                                 strategy = QueryStrategy.DEEP_DIVE,
-                                confidence = weight.coerceIn(0.45, 0.92),
+                                confidence = (0.65 + weight * 0.35).coerceIn(0.65, 0.96),
                                 reasoning = "Shorts Interest: $name",
                                 clusterKey = name,
                             ),
@@ -1047,7 +1050,7 @@ internal class NeuroDiscovery(
                 if (index == 0) {
                     currentYear.toString()
                 } else {
-                    freshnessWords.random()
+                    freshnessWords(currentYear).random()
                 }
 
             queries.add(
@@ -1293,6 +1296,57 @@ internal class NeuroDiscovery(
         }
     }
 
+    private fun addRecentInterestQueries(
+        queries: MutableList<DiscoveryQuery>,
+        brain: UserBrain,
+        blocked: Set<String>,
+        now: Long,
+    ) {
+        if (brain.recentVector.topics.isEmpty()) return
+
+        val existingKeys =
+            queries.mapTo(HashSet()) { q ->
+                NeuroScoring.stripDomainTag(q.query.lowercase()).trim()
+            }
+
+        val phraseWeightsByWord = HashMap<String, Double>()
+        (brain.globalVector.topics.asSequence() + brain.recentVector.topics.asSequence()).forEach { (key, weight) ->
+            val base = NeuroScoring.stripDomainTag(key).lowercase()
+            if (' ' in base) {
+                base.split(' ').filter(NeuroText::isTopicSized).forEach { word ->
+                    phraseWeightsByWord.merge(word, weight, ::maxOf)
+                }
+            }
+        }
+
+        brain.recentVector.topics.entries
+            .asSequence()
+            .filter { (topic, weight) -> weight >= 0.14 && isSubstantialTopic(topic) }
+            .sortedByDescending { it.value }
+            .mapNotNull { (topic, weight) ->
+                val base = NeuroScoring.stripDomainTag(topic).lowercase().trim()
+                if (base.isEmpty() || base in existingKeys) return@mapNotNull null
+                if (' ' !in base && (phraseWeightsByWord[base] ?: 0.0) >= weight) return@mapNotNull null
+                val evidence = brain.topicEvidence[base] ?: brain.topicEvidence[topic] ?: return@mapNotNull null
+                if (evidence.positiveSignals < 1 || evidence.positiveScore < 0.55) return@mapNotNull null
+                if (isBlockedTopicTerm(base, blocked) || NeuroScoring.hasActiveTopicRejection(base, brain.rejectionPatterns, now)) {
+                    return@mapNotNull null
+                }
+                Triple(base, weight, evidence)
+            }.take(2)
+            .forEach { (name, weight, _) ->
+                queries.add(
+                    DiscoveryQuery(
+                        query = buildNaturalQuery(name, brain),
+                        strategy = QueryStrategy.DEEP_DIVE,
+                        confidence = (0.72 + weight * 0.25).coerceIn(0.72, 0.94),
+                        reasoning = "Recent Taste: $name",
+                        clusterKey = name,
+                    ),
+                )
+            }
+    }
+
     // ═══════════════════════════════════════════════
     // CONFIDENCE CALIBRATION
     // ═══════════════════════════════════════════════
@@ -1479,7 +1533,12 @@ internal class NeuroDiscovery(
                     query.clusterKey != null &&
                     deduped.none { it.clusterKey == query.clusterKey }
 
-            if (!isDuplicate || keepForClusterCoverage) {
+            val keepForFreshStrategy =
+                isDuplicate &&
+                    query.strategy == QueryStrategy.TRENDING &&
+                    deduped.none { it.strategy == QueryStrategy.TRENDING }
+
+            if (!isDuplicate || keepForClusterCoverage || keepForFreshStrategy) {
                 deduped.add(query)
                 seenTokenSets.add(tokens)
             }

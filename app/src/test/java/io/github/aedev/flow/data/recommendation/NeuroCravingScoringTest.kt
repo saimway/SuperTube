@@ -8,6 +8,9 @@ package io.github.aedev.flow.data.recommendation
 
 import com.google.common.truth.Truth.assertThat
 import io.github.aedev.flow.data.recommendation.eval.NeuroEval.video
+import io.github.aedev.flow.data.recommendation.eval.NeuroLearningBenchmark
+import io.github.aedev.flow.data.recommendation.eval.NeuroLearningBenchmark.watch
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 
 class NeuroCravingScoringTest {
@@ -101,4 +104,54 @@ class NeuroCravingScoringTest {
         assertThat(NeuroScoring.calculateCravingBoost(falseSubstring, intent)).isEqualTo(0.0)
         assertThat(NeuroScoring.calculateTopicStoppingBoost(falseSubstring, intent)).isEqualTo(0.0)
     }
+
+    @Test
+    fun `shortsVector retains topics after watching a Short and increments adaptationVersion`() =
+        runBlocking {
+            val engine = NeuroLearningBenchmark.engine()
+            val beforeVersion = FlowNeuroEngine.adaptationVersion.value
+            val shortVideo =
+                video(
+                    id = "short-origami-1",
+                    title = "Origami dragon folding tutorial",
+                    channelName = "Paper Craft Studio",
+                ).copy(isShort = true, duration = 35)
+
+            engine.watch(shortVideo, 0.9f)
+            engine.onVideoInteraction(shortVideo.copy(id = "short-origami-2"), InteractionType.LIKED)
+
+            val shortsTopics = engine.getBrainSnapshot().shortsVector.topics
+            assertThat(shortsTopics.keys.any { "origami" in it }).isTrue()
+            assertThat(shortsTopics.values.maxOrNull() ?: 0.0).isGreaterThan(0.05)
+            assertThat(FlowNeuroEngine.adaptationVersion.value).isGreaterThan(beforeVersion)
+            engine.shutdown()
+        }
+
+    @Test
+    fun `session craving activates on two consecutive watches or like and clears on resetSession`() =
+        runBlocking {
+            val engine = NeuroLearningBenchmark.engine()
+            engine.watch(NeuroLearningBenchmark.cooking(0), 0.9f)
+            engine.watch(NeuroLearningBenchmark.comedy(0), 0.9f)
+            engine.watch(NeuroLearningBenchmark.guitar(0), 0.9f)
+            engine.watch(NeuroLearningBenchmark.guitar(1), 0.9f)
+
+            val consecutiveIntent = engine.getSessionIntent()
+            assertThat(consecutiveIntent.activeCravingTopic).isNotNull()
+            assertThat(consecutiveIntent.cravingIntensity).isAtLeast(0.55f)
+
+            engine.resetSession()
+            val clearedIntent = engine.getSessionIntent()
+            assertThat(clearedIntent.activeCravingTopic).isNull()
+            assertThat(clearedIntent.cravingIntensity).isEqualTo(0.0f)
+
+            engine.onVideoInteraction(NeuroLearningBenchmark.tech(0), InteractionType.LIKED)
+            val likedIntent = engine.getSessionIntent()
+            assertThat(likedIntent.activeCravingTopic).isNotNull()
+            assertThat(likedIntent.cravingIntensity).isAtLeast(0.8f)
+
+            engine.resetSession()
+            assertThat(engine.getSessionIntent().activeCravingTopic).isNull()
+            engine.shutdown()
+        }
 }

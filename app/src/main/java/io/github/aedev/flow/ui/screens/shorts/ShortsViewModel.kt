@@ -489,16 +489,25 @@ class ShortsViewModel
             if (queue?.applyEnrichment(listOf(enriched)) != ShortsQueueChange.None) publishQueue()
         }
 
+        private val adaptedPositiveShortIds =
+            java.util.concurrent.ConcurrentHashMap
+                .newKeySet<String>()
+
         /**
-         * Liking a short carries no learning signal: the deliberate "more like this" action is
-         * what feeds the engine, and firing on the like too would double-count it.
+         * Liking a short teaches the engine immediately and seeds a fresh related chain, while
+         * deduping against [wantMoreLikeThis] so both actions on the same reel never double-count.
          */
         suspend fun toggleLike(short: ShortVideo) {
             val video = short.toVideo()
             if (engagement.likeState(video.id).first() == "LIKED") {
                 engagement.removeLike(video.id)
             } else {
-                engagement.like(video)
+                val shouldSignal = adaptedPositiveShortIds.add(short.id)
+                engagement.like(
+                    video = video,
+                    signalVideo = if (shouldSignal) video.copy(isShort = true) else null,
+                )
+                scheduleRealtimeAdaptation(pivotNow = true, seedShort = short)
             }
         }
 
@@ -518,6 +527,7 @@ class ShortsViewModel
                     runCatching {
                         FlowNeuroEngine.onVideoInteraction(video.copy(isShort = true), InteractionType.SAVED)
                     }
+                    scheduleRealtimeAdaptation(pivotNow = true, seedShort = short)
                 }
             }
         }
@@ -573,7 +583,7 @@ class ShortsViewModel
                             synchronized(recentShortSwipes) {
                                 recentShortSwipes.takeLast(5).count { it.isSkip }
                             }
-                        scheduleRealtimeAdaptation(pivotNow = rapidSkips >= 2)
+                        scheduleRealtimeAdaptation(pivotNow = rapidSkips >= 2, aggressivePivot = rapidSkips >= 3)
                     }
                 }.onFailure { e -> Log.w(TAG, "Failed to record abandoned short in FlowNeuro", e) }
             }
@@ -655,7 +665,9 @@ class ShortsViewModel
         fun wantMoreLikeThis(short: ShortVideo) {
             viewModelScope.launch(PerformanceDispatcher.networkIO) {
                 try {
-                    FlowNeuroEngine.onVideoInteraction(short.toVideo(), InteractionType.LIKED)
+                    if (adaptedPositiveShortIds.add(short.id)) {
+                        FlowNeuroEngine.onVideoInteraction(short.toVideo().copy(isShort = true), InteractionType.LIKED)
+                    }
                     val page = feed.chainFrom(short)
                     if (queue?.mergeDiscovery(page) != ShortsQueueChange.None) publishQueue()
                     _snackbarMessage.value = context.getString(R.string.shorts_showing_more_like_this)
@@ -693,6 +705,7 @@ class ShortsViewModel
         private fun scheduleRealtimeAdaptation(
             pivotNow: Boolean,
             seedShort: ShortVideo? = null,
+            aggressivePivot: Boolean = false,
         ) {
             if (queue == null || loadedSource?.isAlgorithmicFeed != true) return
             adaptJob?.cancel()
@@ -710,7 +723,7 @@ class ShortsViewModel
                                 )
                         }
 
-                        feed.adaptInRealTime(shouldDrop, rerank = pivotNow)
+                        feed.adaptInRealTime(shouldDrop, rerank = pivotNow, aggressivePivot = aggressivePivot)
 
                         val controller = queue ?: return@launch
                         val snapshotTail =

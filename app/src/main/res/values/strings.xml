@@ -1321,6 +1321,7 @@
     <string name="settings_continue_watching_title">Continue Watching shelf</string>
     <string name="settings_continue_watching_subtitle">Show a shelf of in-progress videos on the home screen.</string>
     <string name="continue_watching_title">Continue Watching</string>
+    <string name="continue_watching_left_template">%1$s left</string>
     <string name="player_settings_mini_player_continue_watching_title">Continue Watching Mini Player</string>
     <string name="player_settings_mini_player_continue_watching_subtitle">Automatically pop up the last watched video</string>
     <string name="player_mini_player_continue_watching_label">Continue watching</string>
@@ -2234,6 +2235,7 @@
     <!-- Enhanced Music Screen -->
     <string name="screen_title_music">MUSIC</string>
     <string name="section_listen_again">Listen again</string>
+    <string name="listen_again_subtitle">Songs you keep coming back to</string>
     <string name="section_on_repeat">On Repeat</string>
     <string name="section_daily_mix_title">%1$s Mix</string>
     <string name="section_daily_mix_label">Daily Mix</string>

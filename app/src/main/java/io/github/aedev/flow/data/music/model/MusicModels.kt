@@ -57,10 +57,22 @@ data class MusicTrack(
     val itemType: MusicItemType = MusicItemType.SONG,
 ) {
     val highResThumbnailUrl: String
-        get() = ThumbnailUrlResolver.resolveMusicThumbnail(videoId, thumbnailUrl, 1080)
+        get() = ThumbnailUrlResolver.resolveMusicThumbnail(videoId, thumbnailUrl, ThumbnailUrlResolver.MUSIC_THUMBNAIL_HERO_SIZE)
+
+    val cardThumbnailUrl: String
+        get() = ThumbnailUrlResolver.resolveMusicThumbnail(videoId, thumbnailUrl, ThumbnailUrlResolver.MUSIC_THUMBNAIL_CARD_SIZE)
 
     val listThumbnailUrl: String
-        get() = ThumbnailUrlResolver.resolveMusicThumbnail(videoId, thumbnailUrl, 256)
+        get() = ThumbnailUrlResolver.resolveMusicThumbnail(videoId, thumbnailUrl, ThumbnailUrlResolver.MUSIC_THUMBNAIL_LIST_SIZE)
+
+    fun highResThumbnailCandidates(): List<String> =
+        ThumbnailUrlResolver.resolveMusicThumbnailCandidates(videoId, thumbnailUrl, ThumbnailUrlResolver.MUSIC_THUMBNAIL_HERO_SIZE)
+
+    fun cardThumbnailCandidates(): List<String> =
+        ThumbnailUrlResolver.resolveMusicThumbnailCandidates(videoId, thumbnailUrl, ThumbnailUrlResolver.MUSIC_THUMBNAIL_CARD_SIZE)
+
+    fun listThumbnailCandidates(): List<String> =
+        ThumbnailUrlResolver.resolveMusicThumbnailCandidates(videoId, thumbnailUrl, ThumbnailUrlResolver.MUSIC_THUMBNAIL_LIST_SIZE)
 }
 
 @Serializable
@@ -105,7 +117,13 @@ data class MusicPlaylist(
     // so feedback matching must never rely on parsing it.
     val authorId: String? = null,
     val authorName: String? = null,
-)
+) {
+    val cardThumbnailUrl: String
+        get() = ThumbnailUrlResolver.resolveMusicThumbnail("", thumbnailUrl, ThumbnailUrlResolver.MUSIC_THUMBNAIL_CARD_SIZE)
+
+    fun cardThumbnailCandidates(): List<String> =
+        ThumbnailUrlResolver.resolveMusicThumbnailCandidates("", thumbnailUrl, ThumbnailUrlResolver.MUSIC_THUMBNAIL_CARD_SIZE)
+}
 
 data class PlaylistDetails(
     val id: String,

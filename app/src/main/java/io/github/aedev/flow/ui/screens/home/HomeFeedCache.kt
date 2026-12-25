@@ -11,7 +11,7 @@ import io.github.aedev.flow.data.model.Video
  * (default 30 minutes) and is explicitly cleared when the user pulls-to-refresh.
  */
 internal object HomeFeedCache {
-    private const val CACHE_TTL_MS = 30 * 60 * 1000L // 30 minutes
+    private const val CACHE_TTL_MS = 10 * 60 * 1000L // 10 minutes
 
     @Volatile var videos: List<Video> = emptyList()
         private set
@@ -22,21 +22,39 @@ internal object HomeFeedCache {
     @Volatile var timestamp: Long = 0L
         private set
 
-    fun isFresh(): Boolean = videos.isNotEmpty() && (System.currentTimeMillis() - timestamp) < CACHE_TTL_MS
+    @Volatile var adaptationVersion: Long = -1L
+        private set
+
+    fun isFresh(currentAdaptationVersion: Long? = null): Boolean =
+        videos.isNotEmpty() &&
+            (System.currentTimeMillis() - timestamp) < CACHE_TTL_MS &&
+            (currentAdaptationVersion == null || adaptationVersion == currentAdaptationVersion)
 
     fun update(
+        newVideos: List<Video>,
+        newShorts: List<Video>,
+        newAdaptationVersion: Long = adaptationVersion,
+    ) {
+        videos = newVideos
+        shorts = newShorts
+        timestamp = System.currentTimeMillis()
+        adaptationVersion = newAdaptationVersion
+    }
+
+    /** Updates cached items without extending [timestamp] or resetting [adaptationVersion]. */
+    fun updateInPlace(
         newVideos: List<Video>,
         newShorts: List<Video>,
     ) {
         videos = newVideos
         shorts = newShorts
-        timestamp = System.currentTimeMillis()
     }
 
     fun clear() {
         videos = emptyList()
         shorts = emptyList()
         timestamp = 0L
+        adaptationVersion = -1L
     }
 
     /**

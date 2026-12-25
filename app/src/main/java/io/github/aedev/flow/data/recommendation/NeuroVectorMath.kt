@@ -281,6 +281,9 @@ internal object NeuroVectorMath {
     /** Time-of-day vectors learn like the long-term one, each from fewer watches. */
     val TIME_OF_DAY = Horizon(saturation = 30.0, halfLife = 600.0, maxTopics = 100)
 
+    /** Shorts taste adapts rapidly across a short reel session without wiping new topics out. */
+    val SHORTS = Horizon(saturation = 4.0, halfLife = 35.0, maxTopics = 80)
+
     const val RECENT_SHARE = 0.25
 
     /** Below this a topic carries less evidence than a quarter of one full watch. */

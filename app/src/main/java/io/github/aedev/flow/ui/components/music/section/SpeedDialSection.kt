@@ -2,8 +2,10 @@ package io.github.aedev.flow.ui.components.music.section
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -35,11 +38,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import io.github.aedev.flow.R
 import io.github.aedev.flow.data.music.model.MusicTrack
 import io.github.aedev.flow.data.music.model.dedupeCanonicalSongs
 import io.github.aedev.flow.data.music.model.prioritizeDistinctArtists
+import io.github.aedev.flow.ui.components.music.common.MusicArtworkImage
 import io.github.aedev.flow.ui.components.music.common.MusicNowPlayingOverlay
 import io.github.aedev.flow.ui.components.music.common.isTrackPlaying
 import io.github.aedev.flow.ui.components.music.common.rememberMusicArtworkColors
@@ -47,8 +50,10 @@ import io.github.aedev.flow.ui.components.music.header.MusicSectionHeader
 import io.github.aedev.flow.ui.components.shared.DownloadedBadge
 import io.github.aedev.flow.ui.components.shared.flowGridCellWidth
 import io.github.aedev.flow.ui.components.shared.flowGridColumns
+import io.github.aedev.flow.ui.components.shared.pressScale
 import io.github.aedev.flow.ui.components.shared.titleMarquee
 import io.github.aedev.flow.ui.theme.Dimensions
+import io.github.aedev.flow.utils.ThumbnailUrlResolver
 
 private val SpeedDialRowHeight = 64.dp
 private val SpeedDialGap = 8.dp
@@ -128,18 +133,33 @@ private fun SpeedDialTile(
     modifier: Modifier = Modifier,
 ) {
     val isPlaying = isTrackPlaying(track.videoId)
-    val highlight = if (isPlaying) rememberMusicArtworkColors(track.thumbnailUrl) else null
+    val highlight = if (isPlaying) rememberMusicArtworkColors(track.listThumbnailUrl) else null
     val scheme = MaterialTheme.colorScheme
     val titleColor = highlight?.onContainer ?: scheme.onSurface
     val subtitleColor = highlight?.onContainer?.copy(alpha = SUBTITLE_ALPHA) ?: scheme.onSurfaceVariant
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = MaterialTheme.shapes.medium
 
     Row(
         modifier =
             modifier
                 .fillMaxHeight()
-                .clip(MaterialTheme.shapes.medium)
+                .pressScale(interactionSource)
+                .clip(shape)
                 .background(highlight?.container ?: scheme.surfaceContainerHigh)
-                .combinedClickable(
+                .then(
+                    if (highlight == null) {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = scheme.outlineVariant.copy(alpha = 0.2f),
+                            shape = shape,
+                        )
+                    } else {
+                        Modifier
+                    },
+                ).combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(focusRingShape = shape),
                     onClick = onClick,
                     onLongClick = onLongClick,
                 ),
@@ -151,8 +171,10 @@ private fun SpeedDialTile(
                     .fillMaxHeight()
                     .aspectRatio(1f),
         ) {
-            AsyncImage(
-                model = track.thumbnailUrl,
+            MusicArtworkImage(
+                thumbnailUrl = track.thumbnailUrl,
+                mediaId = track.videoId,
+                targetSize = ThumbnailUrlResolver.MUSIC_THUMBNAIL_LIST_SIZE,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -195,13 +217,20 @@ private fun SpeedDialShuffleTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = MaterialTheme.shapes.medium
     Row(
         modifier =
             modifier
                 .fillMaxHeight()
-                .clip(MaterialTheme.shapes.medium)
+                .pressScale(interactionSource)
+                .clip(shape)
                 .background(MaterialTheme.colorScheme.tertiaryContainer)
-                .clickable(onClick = onClick),
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(focusRingShape = shape),
+                    onClick = onClick,
+                ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
