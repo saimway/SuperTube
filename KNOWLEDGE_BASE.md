@@ -11,7 +11,7 @@
 * **Project:** SuperTube (formerly Flow) — An Android video & music player with Netflix-style movies, YouTube client, local media, lyrics, sync, and hybrid client-side recommendation engine (`FlowNeuroEngine` + `MusicBrainEngine`).
 * **Flavors:** `github` (in-app updater enabled) and `foss` (no updater).
 * **Package Name / Application ID:** `io.github.aedev.flow` / `com.supertube`
-* **Current Version:** `4.3` (`versionCode = 33`, `versionName = "4.3"`)
+* **Current Version:** `4.3.1` (`versionCode = 34`, `versionName = "4.3.1"`)
 * **Repository:** `saimway/SuperTube` (`origin/main`)
 
 ### Build & Verification Environments (Termux vs. Linux VM / CI)
@@ -31,6 +31,7 @@
 * **Zero Slop UI Rules:** No gradients (`Brush.linearGradient`, etc.), no `Modifier.blur`/glassmorphism, no fake drop shadows/glows, no colored card borders (neutral `outline`/`outlineVariant` only), and no arbitrary `Color(0xFF...)` hex literals at UI call sites (use `MaterialTheme.colorScheme` / `ui/theme/` tokens only).
 * **Localization:** All user-facing strings MUST live in `app/src/main/res/values/strings.xml` and be accessed via `stringResource(...)` / `context.getString(...)`. Never edit non-English locale `strings.xml` files.
 * **Frame Discipline:** Gate continuous animations on visibility (`isActive && isPlaying`), read animated fractions only in layout/draw phases (`graphicsLayer { ... }`), keep `WhileSubscribed(5_000)` on ViewModel state flows, and avoid touching Room schemas without migrations.
+* **Kotlin Init-Order Safety:** Always declare ALL member properties (`MutableStateFlow`, `StateFlow`, `SharedFlow`, caches, counters, `Job?`, `@Volatile` flags) **above `init {}`** and **above any property initializer that references them**. Coroutines launched in `init {}` on background dispatchers (`Dispatchers.Default` / `IO` / `networkIO`) can otherwise observe `null` references and throw `NullPointerException` (e.g., the v4.3 `MusicViewModel` `combine(..., ytListenAgainCache)` crash fixed in v4.3.1).
 
 ---
 

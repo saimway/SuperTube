@@ -75,6 +75,13 @@ class SearchViewModel
 
         private val _searchKey = MutableStateFlow<SearchKey?>(null)
 
+        private val watchedVideos =
+            WatchedVideoLookup { videos ->
+                if (videos.isEmpty()) return@WatchedVideoLookup emptySet()
+                val progress = watchHistoryDao.getProgressFor(videos.map { it.id }.distinct())
+                watchedVideoIds(videos, progress, preferences.watchedThreshold.first())
+            }
+
         val searchResults: Flow<PagingData<SearchResultItem>> =
             _searchKey
                 .filterNotNull()
@@ -101,13 +108,6 @@ class SearchViewModel
                         },
                     ).flow
                 }.cachedIn(viewModelScope)
-
-        private val watchedVideos =
-            WatchedVideoLookup { videos ->
-                if (videos.isEmpty()) return@WatchedVideoLookup emptySet()
-                val progress = watchHistoryDao.getProgressFor(videos.map { it.id }.distinct())
-                watchedVideoIds(videos, progress, preferences.watchedThreshold.first())
-            }
 
         fun shortsShelfSource(
             shelf: List<Video>,

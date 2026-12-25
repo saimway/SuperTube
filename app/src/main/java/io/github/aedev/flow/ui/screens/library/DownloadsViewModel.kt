@@ -84,6 +84,14 @@ class DownloadsViewModel
         // the free space is measured again, not only when the database changes.
         private val refreshTick = MutableStateFlow(0)
 
+        /** The system's delete prompt for files an earlier install owns, which Flow can't remove itself. */
+        val deleteConsent: Flow<IntentSender> =
+            videoDownloadManager.undeletable.mapNotNull { context.deleteRequestFor(it) }.flowOn(Dispatchers.IO)
+
+        /** How many earlier downloads a scan brought back; sent when there were some, or when the viewer asked. */
+        private val _recovered = MutableSharedFlow<Int>(extraBufferCapacity = 1)
+        val recovered: SharedFlow<Int> = _recovered.asSharedFlow()
+
         init {
             observeDownloads()
             downloadController.ensureQueueRunning()
@@ -268,14 +276,6 @@ class DownloadsViewModel
         ) {
             viewModelScope.launch { collections.remove(id, deleteFiles) }
         }
-
-        /** The system's delete prompt for files an earlier install owns, which Flow can't remove itself. */
-        val deleteConsent: Flow<IntentSender> =
-            videoDownloadManager.undeletable.mapNotNull { context.deleteRequestFor(it) }.flowOn(Dispatchers.IO)
-
-        /** How many earlier downloads a scan brought back; sent when there were some, or when the viewer asked. */
-        private val _recovered = MutableSharedFlow<Int>(extraBufferCapacity = 1)
-        val recovered: SharedFlow<Int> = _recovered.asSharedFlow()
 
         fun rescan() = scan(reportNone = false)
 

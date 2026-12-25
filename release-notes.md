@@ -1,8 +1,17 @@
-# SuperTube v4.3 — New Year Update
+# SuperTube v4.3.1 — New Year Update (Music Crash Hotfix)
 
-SuperTube v4.3 brings a major **adaptive, YouTube-like recommendation engine upgrade** across Home, Shorts, and Music, fixes **low-resolution "Listen Again" & card artwork** in Music with a crisp multi-candidate HD loader, and refreshes Home, Shorts, and Music chrome with **high-retention Material 3 Expressive polish**.
+SuperTube v4.3.1 fixes a critical crash when opening the **Music** section in v4.3 (`NullPointerException` inside `combine()` due to Kotlin property initialization order) and hardens 6 additional ViewModel and dispatcher init-order hazards across the app. It includes everything from the v4.3 New Year Update.
 
-## Highlights
+## Critical Fix (v4.3.1)
+
+- **Fixed Music Tab Crash (`MusicViewModel` Init-Order Race)**:
+  - Opening the Music tab on v4.3 could crash on `DefaultDispatcher-worker-*` with `NullPointerException: Attempt to invoke interface method 'Flow.collect(...)' on a null object reference` because `ytListenAgainCache` (and 15 other flows, caches, counters, and flags) were declared after `init {}`.
+  - Moved `ListenAgainInputs`, `SessionFetchCache`, `ytListenAgainCache`, `artistDetailsCache`, `relatedCache`, `relatedFromGraph`, `relatedFromNetwork`, `contentLoadJob`, and all state flags above `init {}`.
+- **Codebase-Wide Kotlin Init-Order Hardening**:
+  - `DownloadsViewModel` (`deleteConsent`, `_recovered`, `recovered`), `HomeViewModel` (`cachedKnown*`), `ShortsViewModel` (`adaptedPositiveShortIds`), `MusicPlayerViewModel` (`favoriteJob`), `SearchViewModel` (`watchedVideos`), and `PerformanceDispatcher` (`networkThreadCounter`, `MEDIA_RETRIEVER_PARALLELISM`) now declare every referenced field strictly before `init {}` or dependent property initializers.
+- **Regression Test Added**: Added `MusicViewModelInitOrderTest` to catch `init {}` background-collector NPE races and verify `PerformanceDispatcher.networkIO`.
+
+## Highlights (from v4.3)
 
 - **Adaptive, YouTube-Like Algorithm (Home & Shorts)**:
   - **Live Cross-Tab Adaptation (`FlowNeuroEngine.adaptationVersion`)**: Home and Shorts now react in real time when you watch, like, save, skip, dislike, search, subscribe, or mark *Not interested*. Returning to Home re-ranks below-viewport cards silently and surfaces a high-contrast **New videos** pill without jumping your scroll position.

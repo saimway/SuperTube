@@ -239,6 +239,18 @@ class HomeViewModel
         private val watchedVideoIds = MutableStateFlow<Set<String>>(emptySet())
         private val watchedShortIds = MutableStateFlow<Set<String>>(emptySet())
 
+        @Volatile
+        private var cachedKnownVideosRef: List<Video> = emptyList()
+
+        @Volatile
+        private var cachedKnownVideoIds: Set<String> = emptySet()
+
+        @Volatile
+        private var cachedKnownShortsRef: List<Video> = emptyList()
+
+        @Volatile
+        private var cachedKnownShortIds: Set<String> = emptySet()
+
         /** The chips above the feed and what the selected one shows. */
         internal val chips: StateFlow<HomeChipsState> = chipFeeds.state
 
@@ -2517,18 +2529,6 @@ class HomeViewModel
                     }
                 }
         }
-
-        @Volatile
-        private var cachedKnownVideosRef: List<Video> = emptyList()
-
-        @Volatile
-        private var cachedKnownVideoIds: Set<String> = emptySet()
-
-        @Volatile
-        private var cachedKnownShortsRef: List<Video> = emptyList()
-
-        @Volatile
-        private var cachedKnownShortIds: Set<String> = emptySet()
 
         private fun knownVideoIdsFor(list: List<Video>): Set<String> {
             if (list === cachedKnownVideosRef) return cachedKnownVideoIds

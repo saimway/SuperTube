@@ -40,6 +40,8 @@ object PerformanceDispatcher {
     private val availableProcessors = Runtime.getRuntime().availableProcessors()
     private const val NETWORK_THREAD_NICE = 5
 
+    private val networkThreadCounter = AtomicInteger(0)
+
     // Network I/O dispatcher - Optimized for high-concurrency network operations
     // Uses more threads than CPU cores since network ops are I/O bound, but keeps
     // TLS/socket allocation pressure bounded on 256 MB heap devices.
@@ -54,7 +56,6 @@ object PerformanceDispatcher {
                 isDaemon = true
             }
         }
-    private val networkThreadCounter = AtomicInteger(0)
 
     /**
      * Dispatcher optimized for network operations
@@ -77,8 +78,8 @@ object PerformanceDispatcher {
      * process-wide native lock, and a release waits on mediaserver while holding it; dozens of image
      * loads at once kept the finalizer daemon queued past its 10 s watchdog, which kills the app (#1353).
      */
-    val mediaRetriever: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(MEDIA_RETRIEVER_PARALLELISM)
     private const val MEDIA_RETRIEVER_PARALLELISM = 2
+    val mediaRetriever: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(MEDIA_RETRIEVER_PARALLELISM)
 
     /**
      * Main thread dispatcher for UI updates

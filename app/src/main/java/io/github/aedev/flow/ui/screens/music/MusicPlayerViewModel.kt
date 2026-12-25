@@ -78,6 +78,7 @@ class MusicPlayerViewModel
 
         private var isInitialized = false
         private var loadTrackJob: kotlinx.coroutines.Job? = null
+        private var favoriteJob: Job? = null
         private val seekGuard = MusicSeekGuard()
         private val radioSwitch = MusicRadioSwitch(viewModelScope, _uiState, playerPreferences)
         private val playStart = MusicPlayStart(downloadManager, viewHistory, playerPreferences)
@@ -228,8 +229,6 @@ class MusicPlayerViewModel
                 }
             }
         }
-
-        private var favoriteJob: Job? = null
 
         private fun checkIfFavorite(videoId: String) {
             favoriteJob?.cancel()

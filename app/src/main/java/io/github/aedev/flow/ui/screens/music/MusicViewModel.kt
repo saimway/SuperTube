@@ -124,6 +124,103 @@ class MusicViewModel
 
         private fun isUiVisible(): Boolean = _uiState.subscriptionCount.value > 0
 
+        private data class ListenAgainInputs(
+            val history: List<MusicTrack>,
+            val favorites: List<MusicTrack>,
+            val activeTrack: MusicTrack?,
+            val ytListenAgain: List<MusicTrack>,
+        )
+
+        private val shelfAutoRefreshCooldownMs = 8L * 60L * 1000L
+
+        @Volatile
+        private var lastQuickPicksBuildMs = 0L
+
+        @Volatile
+        private var lastQuickPicksUsedDiscoveryOnly = false
+
+        @Volatile
+        private var lastSpeedDialBuildMs = 0L
+
+        @Volatile
+        private var lastSpeedDialCoreSize = -1
+
+        @Volatile
+        private var lastSpeedDialFavoriteIds: Set<String> = emptySet()
+        private val ytListenAgainCache = MutableStateFlow<List<MusicTrack>>(emptyList())
+
+        @Volatile
+        private var localShelvesStale = false
+
+        @Volatile
+        private var quickPicksStale = false
+
+        @Volatile
+        private var homeStale = false
+
+        /** True once the multi-lane composer has produced a shelf — YT-home and history fallbacks must not overwrite it. */
+        @Volatile
+        private var quickPicksComposed = false
+
+        @Volatile
+        private var contentLoadJob: Job? = null
+
+        private class SessionFetchCache<V>(
+            private val maxEntries: Int,
+            private val scope: kotlinx.coroutines.CoroutineScope,
+        ) {
+            private val map = ConcurrentHashMap<String, Deferred<V?>>()
+            private val order = ConcurrentLinkedQueue<String>()
+
+            suspend fun fetchOnce(
+                key: String,
+                fetch: suspend () -> V?,
+            ): V? {
+                while (map.size >= maxEntries) {
+                    val oldest = order.poll()
+                    if (oldest == null) {
+                        val victim = map.entries.firstOrNull { it.value.isCompleted }?.key ?: map.keys.firstOrNull() ?: break
+                        map.remove(victim)
+                    } else {
+                        map.remove(oldest)
+                    }
+                }
+                var inserted = false
+                val deferred =
+                    map.computeIfAbsent(key) {
+                        inserted = true
+                        scope.async(PerformanceDispatcher.networkIO, start = CoroutineStart.LAZY) {
+                            try {
+                                fetch()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    }
+                if (inserted) order.offer(key)
+                return try {
+                    val value = deferred.await()
+                    if (value == null) map.remove(key, deferred)
+                    value
+                } catch (e: CancellationException) {
+                    if (deferred.isCancelled) map.remove(key, deferred)
+                    throw e
+                }
+            }
+
+            fun clear() {
+                map.clear()
+                order.clear()
+            }
+        }
+
+        private val artistDetailsCache = SessionFetchCache<ArtistDetails>(SESSION_CACHE_LIMIT, viewModelScope)
+        private val relatedCache = SessionFetchCache<RelatedMusic>(SESSION_CACHE_LIMIT, viewModelScope)
+        private val relatedFromGraph = AtomicInteger()
+        private val relatedFromNetwork = AtomicInteger()
+
         init {
             loadMusicContent()
 
@@ -391,47 +488,6 @@ class MusicViewModel
             }
         }
 
-        private data class ListenAgainInputs(
-            val history: List<MusicTrack>,
-            val favorites: List<MusicTrack>,
-            val activeTrack: MusicTrack?,
-            val ytListenAgain: List<MusicTrack>,
-        )
-
-        private val shelfAutoRefreshCooldownMs = 8L * 60L * 1000L
-
-        @Volatile
-        private var lastQuickPicksBuildMs = 0L
-
-        @Volatile
-        private var lastQuickPicksUsedDiscoveryOnly = false
-
-        @Volatile
-        private var lastSpeedDialBuildMs = 0L
-
-        @Volatile
-        private var lastSpeedDialCoreSize = -1
-
-        @Volatile
-        private var lastSpeedDialFavoriteIds: Set<String> = emptySet()
-        private val ytListenAgainCache = MutableStateFlow<List<MusicTrack>>(emptyList())
-
-        @Volatile
-        private var localShelvesStale = false
-
-        @Volatile
-        private var quickPicksStale = false
-
-        @Volatile
-        private var homeStale = false
-
-        /** True once the multi-lane composer has produced a shelf — YT-home and history fallbacks must not overwrite it. */
-        @Volatile
-        private var quickPicksComposed = false
-
-        @Volatile
-        private var contentLoadJob: Job? = null
-
         private inline fun <T> runSuspendCatching(block: () -> T): Result<T> =
             try {
                 Result.success(block())
@@ -575,62 +631,6 @@ class MusicViewModel
                 Log.e("MusicViewModel", "Error composing Quick Picks", e)
             }
         }
-
-        private class SessionFetchCache<V>(
-            private val maxEntries: Int,
-            private val scope: kotlinx.coroutines.CoroutineScope,
-        ) {
-            private val map = ConcurrentHashMap<String, Deferred<V?>>()
-            private val order = ConcurrentLinkedQueue<String>()
-
-            suspend fun fetchOnce(
-                key: String,
-                fetch: suspend () -> V?,
-            ): V? {
-                while (map.size >= maxEntries) {
-                    val oldest = order.poll()
-                    if (oldest == null) {
-                        val victim = map.entries.firstOrNull { it.value.isCompleted }?.key ?: map.keys.firstOrNull() ?: break
-                        map.remove(victim)
-                    } else {
-                        map.remove(oldest)
-                    }
-                }
-                var inserted = false
-                val deferred =
-                    map.computeIfAbsent(key) {
-                        inserted = true
-                        scope.async(PerformanceDispatcher.networkIO, start = CoroutineStart.LAZY) {
-                            try {
-                                fetch()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                null
-                            }
-                        }
-                    }
-                if (inserted) order.offer(key)
-                return try {
-                    val value = deferred.await()
-                    if (value == null) map.remove(key, deferred)
-                    value
-                } catch (e: CancellationException) {
-                    if (deferred.isCancelled) map.remove(key, deferred)
-                    throw e
-                }
-            }
-
-            fun clear() {
-                map.clear()
-                order.clear()
-            }
-        }
-
-        private val artistDetailsCache = SessionFetchCache<ArtistDetails>(SESSION_CACHE_LIMIT, viewModelScope)
-        private val relatedCache = SessionFetchCache<RelatedMusic>(SESSION_CACHE_LIMIT, viewModelScope)
-        private val relatedFromGraph = AtomicInteger()
-        private val relatedFromNetwork = AtomicInteger()
 
         private suspend fun cachedRelated(
             seedId: String,

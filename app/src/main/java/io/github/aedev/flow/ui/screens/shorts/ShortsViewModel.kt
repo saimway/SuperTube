@@ -120,6 +120,9 @@ class ShortsViewModel
 
         private val recentShortSwipes = ArrayDeque<ShortSwipeRecord>()
         private val dwelledReelIds = java.util.Collections.synchronizedSet(HashSet<String>())
+        private val adaptedPositiveShortIds =
+            java.util.concurrent.ConcurrentHashMap
+                .newKeySet<String>()
 
         private val _snackbarMessage = MutableStateFlow<String?>(null)
         val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -488,10 +491,6 @@ class ShortsViewModel
             if (enriched == existing) return
             if (queue?.applyEnrichment(listOf(enriched)) != ShortsQueueChange.None) publishQueue()
         }
-
-        private val adaptedPositiveShortIds =
-            java.util.concurrent.ConcurrentHashMap
-                .newKeySet<String>()
 
         /**
          * Liking a short teaches the engine immediately and seeds a fresh related chain, while

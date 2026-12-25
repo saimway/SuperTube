@@ -1,0 +1,14 @@
+SuperTube v4.3.1 — New Year Update (Music Crash Hotfix)
+=====================================================
+
+Bug Fixes
+- Fixed a crash (`NullPointerException` in `CombineKt.combineInternal`) when opening the Music section caused by `ytListenAgainCache` and other `MusicViewModel` properties being declared after the `init {}` block that collected them on `Dispatchers.Default`.
+- Moved all `MusicViewModel` member flows, caches (`artistDetailsCache`, `relatedCache`), counters, flags, and `contentLoadJob` above `init {}` so background collectors and `loadMusicContent()` always see initialized fields.
+- Hardened Kotlin property initialization order in 6 additional files across the app:
+  - `DownloadsViewModel`: moved `deleteConsent`, `_recovered`, and `recovered` above `init {}`.
+  - `HomeViewModel`: moved `cachedKnownVideosRef/Ids` and `cachedKnownShortsRef/Ids` above `init {}`.
+  - `ShortsViewModel`: moved `adaptedPositiveShortIds` above `init {}`.
+  - `MusicPlayerViewModel`: moved `favoriteJob` above `init {}`.
+  - `SearchViewModel`: moved `watchedVideos` above `searchResults`.
+  - `PerformanceDispatcher`: moved `networkThreadCounter` above `networkExecutor` and `MEDIA_RETRIEVER_PARALLELISM` above `mediaRetriever`.
+- Added `MusicViewModelInitOrderTest` to guard against `init {}` race regressions and validate `PerformanceDispatcher.networkIO`.
