@@ -248,6 +248,15 @@ object MusicBrainParams {
 
     /** Radio is a station, not an album: back-to-back same-artist reads as a bug there. */
     const val RADIO_MAX_CONSECUTIVE_ARTIST = 1
+
+    // Related-artist ("fans also like") graph adjacency & gentle Quick Picks satiety
+    const val RELATED_GRAPH_BASE_WEIGHT = 0.55
+    const val RELATED_GRAPH_REVERSE_WEIGHT = 0.45
+    const val RELATED_GRAPH_RANK_DECAY = 0.05
+    const val RELATED_GRAPH_MIN_FACTOR = 0.25
+    const val QUICK_PICKS_SATIETY_WINDOW_MS = 25L * 60 * 1000
+    const val QUICK_PICKS_SATIETY_MULTIPLIER = 0.82
+    const val QUICK_PICKS_SATIETY_MIN_PLAYS = 5
     const val COOC_ANCHOR_ARTISTS = 12
     const val CONTEXT_CONFIDENCE_K = 8.0
     const val ADJACENT_GENRE_THRESHOLD = 0.1

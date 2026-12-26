@@ -6,6 +6,7 @@ import io.github.aedev.flow.innertube.models.Artist
 import io.github.aedev.flow.innertube.models.ArtistItem
 import io.github.aedev.flow.innertube.models.BrowseEndpoint
 import io.github.aedev.flow.innertube.models.MusicCarouselShelfRenderer
+import io.github.aedev.flow.innertube.models.MusicShelfRenderer
 import io.github.aedev.flow.innertube.models.MusicTwoRowItemRenderer
 import io.github.aedev.flow.innertube.models.PlaylistItem
 import io.github.aedev.flow.innertube.models.SectionListRenderer
@@ -73,11 +74,36 @@ data class HomePage(
                             ?.browseEndpoint,
                     items =
                         renderer.contents
-                            .mapNotNull {
-                                it.musicTwoRowItemRenderer
-                            }.mapNotNull {
-                                fromMusicTwoRowItemRenderer(it)
+                            .mapNotNull { content ->
+                                content.musicTwoRowItemRenderer?.let(::fromMusicTwoRowItemRenderer)
+                                    ?: content.musicResponsiveListItemRenderer?.let(RelatedPage::fromMusicResponsiveListItemRenderer)
                             }.ifEmpty {
+                                return null
+                            },
+                )
+            }
+
+            fun fromMusicShelfRenderer(renderer: MusicShelfRenderer): Section? {
+                return Section(
+                    title =
+                        renderer.title
+                            ?.runs
+                            ?.firstOrNull()
+                            ?.text ?: return null,
+                    label = null,
+                    thumbnail = null,
+                    endpoint =
+                        renderer.bottomEndpoint?.browseEndpoint
+                            ?: renderer.moreContentButton
+                                ?.buttonRenderer
+                                ?.navigationEndpoint
+                                ?.browseEndpoint,
+                    items =
+                        renderer.contents
+                            .orEmpty()
+                            .mapNotNull { it.musicResponsiveListItemRenderer }
+                            .mapNotNull(RelatedPage::fromMusicResponsiveListItemRenderer)
+                            .ifEmpty {
                                 return null
                             },
                 )
@@ -95,11 +121,25 @@ data class HomePage(
                                     ?.startsWith("UC") == true
                             }
                         val artists =
-                            artistRuns.map {
-                                Artist(
-                                    name = it.text,
-                                    id = it.navigationEndpoint?.browseEndpoint?.browseId ?: return null,
-                                )
+                            if (artistRuns.isNotEmpty()) {
+                                artistRuns.map {
+                                    Artist(
+                                        name = it.text,
+                                        id = it.navigationEndpoint?.browseEndpoint?.browseId ?: return null,
+                                    )
+                                }
+                            } else {
+                                subtitleRuns
+                                    .oddElements()
+                                    .filterNot {
+                                        it.text.endsWith("views", ignoreCase = true) ||
+                                            it.text.endsWith("view", ignoreCase = true)
+                                    }.map {
+                                        Artist(
+                                            name = it.text,
+                                            id = it.navigationEndpoint?.browseEndpoint?.browseId,
+                                        )
+                                    }
                             }
                         val viewCountText =
                             subtitleRuns
@@ -182,14 +222,11 @@ data class HomePage(
                                     ?.firstOrNull()
                                     ?.text ?: return null,
                             author =
-                                Artist(
-                                    name =
-                                        renderer.subtitle
-                                            ?.runs
-                                            ?.lastOrNull()
-                                            ?.text ?: return null,
-                                    id = null,
-                                ),
+                                renderer.subtitle
+                                    ?.runs
+                                    ?.lastOrNull()
+                                    ?.text
+                                    ?.let { Artist(name = it, id = null) },
                             songCountText = null,
                             thumbnail = renderer.thumbnailRenderer.musicThumbnailRenderer?.getThumbnailUrl() ?: return null,
                             playEndpoint =
@@ -198,7 +235,7 @@ data class HomePage(
                                     ?.content
                                     ?.musicPlayButtonRenderer
                                     ?.playNavigationEndpoint
-                                    ?.watchPlaylistEndpoint ?: return null,
+                                    ?.watchPlaylistEndpoint,
                             shuffleEndpoint =
                                 renderer.menu
                                     ?.menuRenderer
@@ -207,10 +244,12 @@ data class HomePage(
                                         it.menuNavigationItemRenderer?.icon?.iconType == "MUSIC_SHUFFLE"
                                     }?.menuNavigationItemRenderer
                                     ?.navigationEndpoint
-                                    ?.watchPlaylistEndpoint ?: return null,
+                                    ?.watchPlaylistEndpoint,
                             radioEndpoint =
-                                renderer.menu.menuRenderer.items
-                                    .find {
+                                renderer.menu
+                                    ?.menuRenderer
+                                    ?.items
+                                    ?.find {
                                         it.menuNavigationItemRenderer?.icon?.iconType == "MIX"
                                     }?.menuNavigationItemRenderer
                                     ?.navigationEndpoint
@@ -234,14 +273,16 @@ data class HomePage(
                                         it.menuNavigationItemRenderer?.icon?.iconType == "MUSIC_SHUFFLE"
                                     }?.menuNavigationItemRenderer
                                     ?.navigationEndpoint
-                                    ?.watchPlaylistEndpoint ?: return null,
+                                    ?.watchPlaylistEndpoint,
                             radioEndpoint =
-                                renderer.menu.menuRenderer.items
-                                    .find {
+                                renderer.menu
+                                    ?.menuRenderer
+                                    ?.items
+                                    ?.find {
                                         it.menuNavigationItemRenderer?.icon?.iconType == "MIX"
                                     }?.menuNavigationItemRenderer
                                     ?.navigationEndpoint
-                                    ?.watchPlaylistEndpoint ?: return null,
+                                    ?.watchPlaylistEndpoint,
                         )
                     }
 

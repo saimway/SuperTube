@@ -196,7 +196,9 @@ class MusicViewModelInitOrderTest {
                 assertThat(fieldValue(viewModel, "relatedFromNetwork")).isNotNull()
                 assertThat(fieldValue(viewModel, "lastSpeedDialFavoriteIds")).isNotNull()
                 assertThat(fieldValue(viewModel, "contentLoadJob")).isNotNull()
+                assertThat(fieldValue(viewModel, "chipSectionCache")).isNotNull()
                 assertThat(fieldValue(viewModel, "shelfAutoRefreshCooldownMs") as Long).isGreaterThan(0L)
+                assertThat(fieldValue(viewModel, "suggestionsAutoEvolveCooldownMs") as Long).isGreaterThan(0L)
             }
 
             Thread.sleep(150L)

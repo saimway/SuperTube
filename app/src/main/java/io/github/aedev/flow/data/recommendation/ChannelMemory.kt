@@ -104,9 +104,14 @@ internal object ChannelMemory {
                 .groupBy { it.channelId }
         val likesByChannel =
             likes
-                .filter { !it.isMusic && isYouTubeChannel(it.channelId) }
-                .filter { it.likedAt > since(it.channelId!!) }
-                .groupingBy { it.channelId!! }
+                .mapNotNull { like ->
+                    val cid = like.channelId
+                    if (!like.isMusic && isYouTubeChannel(cid) && cid != null && like.likedAt > since(cid)) {
+                        cid
+                    } else {
+                        null
+                    }
+                }.groupingBy { it }
                 .eachCount()
 
         return watches.mapValues { (channelId, entries) ->

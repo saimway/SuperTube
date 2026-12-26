@@ -50,7 +50,14 @@ internal fun <T> spreadChannels(
         .withIndex()
         .map { (index, item) ->
             val channel = channelId(item)
-            val round = if (channel.isBlank()) 0 else (seen.merge(channel, 1, Int::plus)!! - 1) / maxPerChannel
+            val round =
+                if (channel.isBlank()) {
+                    0
+                } else {
+                    val count = (seen[channel] ?: 0) + 1
+                    seen[channel] = count
+                    (count - 1) / maxPerChannel
+                }
             Triple(round, index, item)
         }.sortedWith(compareBy({ it.first }, { it.second }))
         .map { it.third }

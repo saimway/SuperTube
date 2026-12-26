@@ -100,6 +100,7 @@ internal fun MusicUiState.withHiddenArtists(hidden: Set<String>): MusicUiState {
     val filteredSimilarSections = similarToSections.dropHidden(minTracks = 1)
     val filteredOtherPerformanceSections = otherPerformanceSections.dropHidden(minTracks = 1)
     val filteredMoreFromArtistSections = moreFromArtistSections.dropHidden(minTracks = 1)
+    val filteredChipSections = chipSections.dropHidden(minTracks = 1)
 
     if (
         filteredDailyDiscover === dailyDiscover &&
@@ -128,7 +129,8 @@ internal fun MusicUiState.withHiddenArtists(hidden: Set<String>): MusicUiState {
         filteredDailyMixSections === dailyMixSections &&
         filteredSimilarSections === similarToSections &&
         filteredOtherPerformanceSections === otherPerformanceSections &&
-        filteredMoreFromArtistSections === moreFromArtistSections
+        filteredMoreFromArtistSections === moreFromArtistSections &&
+        filteredChipSections === chipSections
     ) {
         return this
     }
@@ -161,6 +163,7 @@ internal fun MusicUiState.withHiddenArtists(hidden: Set<String>): MusicUiState {
         similarToSections = filteredSimilarSections,
         otherPerformanceSections = filteredOtherPerformanceSections,
         moreFromArtistSections = filteredMoreFromArtistSections,
+        chipSections = filteredChipSections,
     )
 }
 
@@ -198,6 +201,7 @@ internal fun MusicUiState.withUniqueLazyContent(): MusicUiState {
     val uniqueSimilarSections = similarToSections.uniqueSectionTracks()
     val uniqueOtherPerformanceSections = otherPerformanceSections.uniqueSectionTracks()
     val uniqueMoreFromArtistSections = moreFromArtistSections.uniqueSectionTracks()
+    val uniqueChipSections = chipSections.uniqueSectionTracks()
     val uniqueHomeChips = homeChips.distinctByNonBlankKeyOrSelf { it.title }
     val uniqueGenreTracks =
         genreTracks.mapValuesIfChanged { tracks ->
@@ -237,6 +241,7 @@ internal fun MusicUiState.withUniqueLazyContent(): MusicUiState {
         uniqueSimilarSections === similarToSections &&
         uniqueOtherPerformanceSections === otherPerformanceSections &&
         uniqueMoreFromArtistSections === moreFromArtistSections &&
+        uniqueChipSections === chipSections &&
         uniqueHomeChips === homeChips &&
         uniqueGenreTracks === genreTracks &&
         uniqueArtistDetails === artistDetails &&
@@ -277,6 +282,7 @@ internal fun MusicUiState.withUniqueLazyContent(): MusicUiState {
         similarToSections = uniqueSimilarSections,
         otherPerformanceSections = uniqueOtherPerformanceSections,
         moreFromArtistSections = uniqueMoreFromArtistSections,
+        chipSections = uniqueChipSections,
     )
 }
 

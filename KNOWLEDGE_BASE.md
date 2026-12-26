@@ -11,7 +11,7 @@
 * **Project:** SuperTube (formerly Flow) — An Android video & music player with Netflix-style movies, YouTube client, local media, lyrics, sync, and hybrid client-side recommendation engine (`FlowNeuroEngine` + `MusicBrainEngine`).
 * **Flavors:** `github` (in-app updater enabled) and `foss` (no updater).
 * **Package Name / Application ID:** `io.github.aedev.flow` / `com.supertube`
-* **Current Version:** `4.3.1` (`versionCode = 34`, `versionName = "4.3.1"`)
+* **Current Version:** `4.4` (`versionCode = 35`, `versionName = "4.4"`)
 * **Repository:** `saimway/SuperTube` (`origin/main`)
 
 ### Build & Verification Environments (Termux vs. Linux VM / CI)
@@ -130,3 +130,29 @@ flowchart TD
   * `adaptInRealTime(..., aggressivePivot)` resets `discoveryExhausted`/`discoveryDepth`, re-ranks all 4 lanes, and trims stale non-explicit chains/buffers on 3+ rapid skips.
   * `ShortsFeedRepository` observes `adaptationVersion` on `openFeed`/`nextPage`.
 * **Music Adaptation:** `MusicViewModel.shelfAutoRefreshCooldownMs` lowered from `15 min` to `8 min`.
+
+---
+
+## 7. v4.4 Architecture & Reliability Standards
+
+### Mood/Vibe Subsections & InnerTube Home Parsing
+* **`HomePage.Section.fromMusicCarouselShelfRenderer`** parses **both** `musicTwoRowItemRenderer` and `musicResponsiveListItemRenderer` (via `RelatedPage.fromMusicResponsiveListItemRenderer`). Previously ignoring `musicResponsiveListItemRenderer` silently dropped YouTube Music's `"Quick picks"`, `"Song mixes"`, and mood-filtered song carousels.
+* **`HomePage.Section.fromMusicShelfRenderer`** parses list-style mood shelves returned on InnerTube mood pages.
+* **`YouTube.home(..., browseId = "FEmusic_home")`** supports custom `browseId`, eliminates the `sectionListRender?.contents!!` NPE crash bomb, and parses both carousel and list shelf renderers in `home()` and `homeContinuation()`.
+* **`MusicRecommendationAlgorithm.getMoodChipFeed(chip)`** tries `youTube.home(params, browseId)` first, supplements playlist-only mood results with mood song searches, and falls back to parallel song + community playlist searches (`getMoodFallbackSections`) when `endpoint == null` or InnerTube returns empty. `defaultMoodChips()` ensures the top mood row renders immediately on cold start.
+* **`MusicViewModel.setHomeChip(chip)`** cancels in-flight `chipFilterJob`, serves a 10-minute `chipSectionCache`, taste-ranks songs via `musicBrain.rankTracks(..., "quick_picks")`, populates dedicated `chipSections` / `isChipLoading` / `chipError` state (wired into `withHiddenArtists` & `withUniqueLazyContent`), and restores Main Music Home instantly on deselect without reloading.
+* **`MusicHomeFeed`** renders a dedicated mood-filtered view (3×3 mood grid + 4-row Song mixes + remaining mood shelves without `isDuplicateOfADedicatedShelf()` stripping) whenever `selectedHomeChip != null`.
+
+### Material 3 Expressive Music Home, Slow-Drift Suggestions & 3×3 Speed Dial
+* **Main Music Home order** (below top mood chips): **Song mixes** (4-row snapping `MusicTrackShelf` with `Play all` + per-row overflow `⋮` menu) → **Speed dial** (original M3 Expressive **3×3 paged visual artwork grid**, up to 27 tiles / 3 pages, animated pill page indicators, header **Shuffle** button, solid `artworkScrim(0.68f)` bottom caption strip — zero gradients/blur/colored borders) → Your Library → Listen Again → On Repeat → Rotation → Rediscover → Deep Cuts → Artists For You → `sectionOrder` (skipping `HomeSectionType.QUICK_PICKS` to avoid duplicate emission).
+* **Slow-Drift Suggestions (`MusicHomeShelvesPolicy.evolveSuggestionsSlowly`):** Automatic refreshes run on a calm cadence (`18 min` cooldown or `3+` counted listens via `listensSinceSuggestionsEvolve`), keep Page 1 (slots `0..3`) anchored, immediately prune skipped/disliked/hidden tracks and backfill gaps, and rotate at most `25%` of tail slots (max `4` slots per cycle). Cold start (`existing.size < 8`) or manual pull-to-refresh runs a full rebuild.
+* **`MusicBrainRanker` Retention Upgrades:**
+  * `relatedGraphScore` & `adjacencyScore` incorporate YouTube's cached `brain.artistRelated` ("fans also like") edges into both candidate scoring and `isTasteAdjacent(...)` discovery classification.
+  * Gentle intra-session satiety (`0.82x` for tracks played within `25 min` when `brain.totalPlays >= 5`) runs **only** on `SURFACE_QUICK_PICKS`, leaving `SURFACE_HEAVY_ROTATION` / On Repeat undamped.
+
+### Codebase Efficiency & Safety Fixes
+* **No per-call `OkHttpClient` leaks:** `SponsorBlockRepository` and `PoTokenWebView` reuse `ProxyAwareClient`.
+* **Thread-safe date formatting:** `FlowCrashReportFormatter` and `PlayerDiagnostics` use immutable `java.time.format.DateTimeFormatter` instead of shared `SimpleDateFormat` instances.
+* **Lifecycle-aware UI collection:** `EnhancedMusicScreen`, `ArtistRoute`, `ArtistItemsScreen`, `MoodsAndGenresScreen`, `MusicSearchScreen`, `MusicSearchBody`, and `YouTubeBrowseScreen` use `collectAsStateWithLifecycle()`.
+* **Coroutine cancellation hygiene:** `MusicRecommendationAlgorithm` and `SponsorBlockRepository` rethrow `CancellationException` and log warnings via `Log.w` instead of `e.printStackTrace()`.
+* **Precompiled regexes & null safety:** Hot-path regexes in `LyricsUtils` and `LyricsMatching` are hoisted to `private val` constants; `!!` crash bombs removed from `YouTube.home`, `ChannelMemory`, `ShortsFeedOrdering`, `HomeFeedMixer`, and `HomeSearchPages`.

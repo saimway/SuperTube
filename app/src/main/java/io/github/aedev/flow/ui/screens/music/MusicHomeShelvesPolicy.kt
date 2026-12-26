@@ -14,18 +14,24 @@ import io.github.aedev.flow.data.music.model.isSameSongOrVariant
 import io.github.aedev.flow.data.music.model.musicDetectLanguage
 import io.github.aedev.flow.data.music.model.musicIsFanEditVariant
 import io.github.aedev.flow.data.recommendation.music.isHiddenArtist
+import io.github.aedev.flow.data.recommendation.music.primaryArtistKey
 
 /**
- * Pure stabilization & merging rules for the top personal Music Home shelves ([Speed Dial] and
- * [Listen Again]) so active listening tracks never vanish and existing tiles never teleport under
- * the listener's thumb during playback.
+ * Pure stabilization & merging rules for the top personal Music Home shelves ([Speed Dial],
+ * [Song Mixes / Suggestions], and [Listen Again]) so active listening tracks never vanish and
+ * existing tiles never teleport under the listener's thumb during playback.
  */
 internal object MusicHomeShelvesPolicy {
-    const val SPEED_DIAL_FIRST_PAGE_TRACKS = 5
+    const val SPEED_DIAL_FIRST_PAGE_TRACKS = 9
     const val SPEED_DIAL_MIN_STABLE_SIZE = 9
-    const val SPEED_DIAL_MAX = 26
+    const val SPEED_DIAL_MAX = 27
     const val LISTEN_AGAIN_FRONT_COUNT = 5
     const val LISTEN_AGAIN_MAX = 20
+    const val SUGGESTIONS_ANCHOR_SLOTS = 4
+    const val SUGGESTIONS_PAGE_SIZE = 4
+    const val SUGGESTIONS_MAX_DRIFT_RATIO = 0.25
+    const val SUGGESTIONS_MAX_DRIFT_SLOTS = 4
+    private const val SUGGESTIONS_MAX_PER_ARTIST = 2
 
     fun isEligibleForPersonalShelf(
         track: MusicTrack,
@@ -127,6 +133,116 @@ internal object MusicHomeShelvesPolicy {
                 it.videoId == eligibleActive.videoId || it.isSameSongOrVariant(eligibleActive)
             }
         return (listOf(eligibleActive) + rest).take(limit)
+    }
+
+    /**
+     * Slowly evolves Song Mixes / Suggestions so the shelf stays calm instead of reshuffling after
+     * every play: skipped/disliked/hidden tracks are removed immediately, page 1 ([anchorSlots])
+     * stays anchored unless pruned, and at most 25% of remaining slots (capped at [maxDriftSlots])
+     * rotate per automatic cycle. Full replacement runs only on cold start or manual refresh.
+     */
+    fun evolveSuggestionsSlowly(
+        existing: List<MusicTrack>,
+        freshRanked: List<MusicTrack>,
+        forceReplace: Boolean,
+        limit: Int = 20,
+        skippedIds: Set<String> = emptySet(),
+        hiddenArtists: Set<String> = emptySet(),
+        avoidedLanguages: Set<String> = emptySet(),
+        anchorSlots: Int = SUGGESTIONS_ANCHOR_SLOTS,
+        maxDriftSlots: Int = SUGGESTIONS_MAX_DRIFT_SLOTS,
+    ): List<MusicTrack> {
+        val cleanedExisting =
+            existing
+                .filter {
+                    isEligibleForPersonalShelf(
+                        track = it,
+                        skippedIds = skippedIds,
+                        hiddenArtists = hiddenArtists,
+                        avoidedLanguages = avoidedLanguages,
+                    )
+                }.distinctBy { it.videoId }
+                .dedupeCanonicalSongs()
+
+        val cleanedFresh =
+            freshRanked
+                .filter {
+                    isEligibleForPersonalShelf(
+                        track = it,
+                        skippedIds = skippedIds,
+                        hiddenArtists = hiddenArtists,
+                        avoidedLanguages = avoidedLanguages,
+                    )
+                }.distinctBy { it.videoId }
+                .dedupeCanonicalSongs()
+
+        if (cleanedFresh.isEmpty()) return cleanedExisting.take(limit)
+        if (forceReplace || cleanedExisting.size < 8) return cleanedFresh.take(limit)
+
+        val result = cleanedExisting.take(limit).toMutableList()
+        val freshQueue =
+            ArrayDeque(
+                cleanedFresh.filterNot { cand ->
+                    result.any { cur -> cur.videoId == cand.videoId || cur.isSameSongOrVariant(cand) }
+                },
+            )
+
+        // Backfill any gaps left by pruned skipped/hidden tracks immediately.
+        while (result.size < limit && freshQueue.isNotEmpty()) {
+            result.add(freshQueue.removeFirst())
+        }
+
+        val tailCount = (result.size - anchorSlots).coerceAtLeast(0)
+        if (tailCount > 0 && freshQueue.isNotEmpty()) {
+            val driftBudget =
+                minOf(
+                    maxDriftSlots,
+                    (tailCount * SUGGESTIONS_MAX_DRIFT_RATIO).toInt().coerceAtLeast(1),
+                    freshQueue.size,
+                )
+
+            val candidateSlots = LinkedHashSet<Int>()
+            var pageBottom = anchorSlots + SUGGESTIONS_PAGE_SIZE - 1
+            while (pageBottom < result.size) {
+                candidateSlots.add(pageBottom)
+                pageBottom += SUGGESTIONS_PAGE_SIZE
+            }
+            for (idx in result.lastIndex downTo anchorSlots) {
+                candidateSlots.add(idx)
+            }
+
+            fun pickReplacement(replacingIdx: Int): MusicTrack? {
+                if (freshQueue.isEmpty()) return null
+                val artistCounts = HashMap<String, Int>()
+                for (i in result.indices) {
+                    if (i == replacingIdx) continue
+                    val key = result[i].primaryArtistKey()
+                    if (key.isNotEmpty()) artistCounts[key] = (artistCounts[key] ?: 0) + 1
+                }
+                val matchIdx =
+                    freshQueue.indexOfFirst { cand ->
+                        val key = cand.primaryArtistKey()
+                        key.isEmpty() || (artistCounts[key] ?: 0) < SUGGESTIONS_MAX_PER_ARTIST
+                    }
+                return if (matchIdx >= 0) {
+                    val chosen = freshQueue[matchIdx]
+                    freshQueue.removeAt(matchIdx)
+                    chosen
+                } else {
+                    freshQueue.removeFirst()
+                }
+            }
+
+            var replaced = 0
+            for (slot in candidateSlots) {
+                if (replaced >= driftBudget) break
+                val replacement = pickReplacement(slot) ?: break
+                result[slot] = replacement
+                replaced++
+            }
+        }
+
+        return result.take(limit)
     }
 
     fun mergeListenAgain(

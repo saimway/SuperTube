@@ -21,8 +21,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -69,7 +69,7 @@ fun EnhancedMusicScreen(
     viewModel: MusicViewModel = sharedMusicViewModel(),
     libraryViewModel: MusicHomeLibraryViewModel = hiltViewModel(),
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val ownPlaylists by libraryViewModel.playlists.collectAsStateWithLifecycle()
     val musicSubscriptions by libraryViewModel.subscriptions.collectAsStateWithLifecycle()
     val hiddenShelves by libraryViewModel.hiddenShelves.collectAsStateWithLifecycle()
@@ -100,6 +100,15 @@ fun EnhancedMusicScreen(
         }
     val musicListState = rememberLazyListState()
     val quickPicksGridState = rememberLazyGridState()
+    var lastChipTitle by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(uiState.selectedHomeChip?.title) {
+        val currentTitle = uiState.selectedHomeChip?.title
+        if (currentTitle != lastChipTitle) {
+            lastChipTitle = currentTitle
+            musicListState.animateScrollToItem(0)
+        }
+    }
 
     // Planner-lite: the brain's maturity decides which sections lead the page —
     // a cold brain has nothing personal to say, a mature one leads with taste.
@@ -209,7 +218,7 @@ fun EnhancedMusicScreen(
                                 .audioMusicOnly()
                                 .filter { it.videoId.isNotBlank() }
                                 .distinctBy { it.videoId }
-                                .take(26)
+                                .take(27)
                         }
                     val speedDialTracks = uiState.speedDialTracks.ifEmpty { fallbackSpeedDial }
                     val quickPickTracks =
@@ -246,6 +255,7 @@ fun EnhancedMusicScreen(
                                 onTrackMenu = musicMenus::openSong,
                                 onCollectionMenu = musicMenus::openCollection,
                                 onLoadMore = { viewModel.loadMoreHomeContent() },
+                                onChipRetry = { viewModel.retrySelectedChip() },
                             )
                         }
                     }

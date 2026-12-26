@@ -371,4 +371,36 @@ class MusicBrainRankerTest {
         val order = MusicBrainRanker.rank(brain, inputs, MusicBrainRanker.SURFACE_HEAVY_ROTATION, now)
         assertThat(order.first()).isEqualTo(1)
     }
+
+    @Test
+    fun `artistRelated graph boosts adjacency and qualifies novel artists as taste adjacent`() {
+        val brain = brainWithFavorite("UCfav")
+        brain.artistRelated["UCfav"] = mutableListOf("UCrel0", "UCrel1")
+
+        val relatedScore = MusicBrainRanker.relatedGraphScore(brain, "UCrel0", listOf("UCfav"))
+        val deeperScore = MusicBrainRanker.relatedGraphScore(brain, "UCrel1", listOf("UCfav"))
+        val strangerScore = MusicBrainRanker.relatedGraphScore(brain, "UCstranger", listOf("UCfav"))
+
+        assertThat(relatedScore).isGreaterThan(deeperScore)
+        assertThat(deeperScore).isGreaterThan(0.0)
+        assertThat(strangerScore).isEqualTo(0.0)
+        assertThat(MusicBrainRanker.isTasteAdjacent(brain, input("r", "UCrel0"), listOf("UCfav"))).isTrue()
+        assertThat(MusicBrainRanker.isTasteAdjacent(brain, input("s", "UCstranger"), listOf("UCfav"))).isFalse()
+    }
+
+    @Test
+    fun `quick picks gently damps just-played tracks while heavy rotation keeps them boosted`() {
+        val brain = brainWithFavorite("UCa", plays = 10)
+        brain.artistAffinity["UCb"] = MusicAffinity(plays = 10, score = 0.9, lastPlayed = now - 3 * 3_600_000L)
+        brain.seenArtists.add("UCb")
+        brain.trackPlays["just_played"] = mutableListOf(now - 2 * 86_400_000L, now - 86_400_000L, now - 5 * 60_000L)
+        brain.trackPlays["rested"] = mutableListOf(now - 2 * 86_400_000L, now - 86_400_000L, now - 30 * 60_000L)
+
+        val inputs = listOf(input("just_played", "UCa"), input("rested", "UCb"))
+        val quickPicksOrder = MusicBrainRanker.rank(brain, inputs, MusicBrainRanker.SURFACE_QUICK_PICKS, now)
+        val heavyOrder = MusicBrainRanker.rank(brain, inputs, MusicBrainRanker.SURFACE_HEAVY_ROTATION, now)
+
+        assertThat(inputs[quickPicksOrder.first()].trackId).isEqualTo("rested")
+        assertThat(inputs[heavyOrder.first()].trackId).isEqualTo("just_played")
+    }
 }

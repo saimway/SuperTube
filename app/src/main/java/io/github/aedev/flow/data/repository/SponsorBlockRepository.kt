@@ -1,10 +1,12 @@
 package io.github.aedev.flow.data.repository
 
+import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import io.github.aedev.flow.data.model.SponsorBlockCategories
 import io.github.aedev.flow.data.model.SponsorBlockSegment
-import io.github.aedev.flow.network.AppProxyManager
+import io.github.aedev.flow.network.ProxyAwareClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -21,8 +23,9 @@ import javax.inject.Singleton
 class SponsorBlockRepository
     @Inject
     constructor() {
+        private val proxyClient = ProxyAwareClient()
         private val client: OkHttpClient
-            get() = AppProxyManager.applyTo(OkHttpClient.Builder()).build()
+            get() = proxyClient.get()
         private val gson = Gson()
         private val segmentListType = object : TypeToken<List<SponsorBlockSegment>>() {}.type
 
@@ -46,8 +49,10 @@ class SponsorBlockRepository
                             return@withContext emptyList()
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.w("SponsorBlockRepo", "Failed to load segments for $videoId", e)
                     return@withContext emptyList()
                 }
             }
@@ -111,8 +116,10 @@ class SponsorBlockRepository
 
                     val response = client.newCall(request).execute()
                     response.use { resp -> resp.isSuccessful }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.w("SponsorBlockRepo", "Failed to submit segment for $videoId", e)
                     false
                 }
             }

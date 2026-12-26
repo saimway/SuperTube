@@ -1842,13 +1842,17 @@ object YouTube {
     suspend fun home(
         continuation: String? = null,
         params: String? = null,
+        browseId: String = "FEmusic_home",
     ): Result<HomePage> =
         runCatching {
             if (continuation != null) {
                 return@runCatching homeContinuation(continuation).getOrThrow()
             }
 
-            val response = innerTube.browse(WEB_REMIX, browseId = "FEmusic_home", params = params).body<BrowseResponse>()
+            val response =
+                innerTube
+                    .browse(WEB_REMIX, browseId = browseId.ifBlank { "FEmusic_home" }, params = params)
+                    .body<BrowseResponse>()
             val continuation =
                 response.contents
                     ?.singleColumnBrowseResultsRenderer
@@ -1869,13 +1873,15 @@ object YouTube {
                     ?.sectionListRenderer
             val sections =
                 sectionListRender
-                    ?.contents!!
-                    .mapNotNull { it.musicCarouselShelfRenderer }
-                    .mapNotNull {
-                        HomePage.Section.fromMusicCarouselShelfRenderer(it)
+                    ?.contents
+                    .orEmpty()
+                    .mapNotNull { content ->
+                        content.musicCarouselShelfRenderer?.let(HomePage.Section::fromMusicCarouselShelfRenderer)
+                            ?: content.musicShelfRenderer?.let(HomePage.Section::fromMusicShelfRenderer)
                     }.toMutableList()
             val chips =
-                sectionListRender.header
+                sectionListRender
+                    ?.header
                     ?.chipCloudRenderer
                     ?.chips
                     ?.mapNotNull { HomePage.Chip.fromChipCloudChipRenderer(it) }
@@ -1896,10 +1902,11 @@ object YouTube {
                 response.continuationContents
                     ?.sectionListContinuation
                     ?.contents
-                    ?.mapNotNull { it.musicCarouselShelfRenderer }
-                    ?.mapNotNull {
-                        HomePage.Section.fromMusicCarouselShelfRenderer(it)
-                    }.orEmpty(),
+                    .orEmpty()
+                    .mapNotNull { content ->
+                        content.musicCarouselShelfRenderer?.let(HomePage.Section::fromMusicCarouselShelfRenderer)
+                            ?: content.musicShelfRenderer?.let(HomePage.Section::fromMusicShelfRenderer)
+                    },
                 continuation,
             )
         }

@@ -111,6 +111,39 @@ internal object MusicBrainRanker {
         return best
     }
 
+    fun relatedGraphScore(
+        brain: MusicBrain,
+        artistKey: String,
+        anchors: List<String>,
+    ): Double {
+        if (artistKey.isEmpty() || brain.artistRelated.isEmpty() || anchors.isEmpty()) return 0.0
+        var best = 0.0
+        for (anchor in anchors) {
+            if (anchor == artistKey) continue
+            val fwdIdx = brain.artistRelated[anchor]?.indexOf(artistKey) ?: -1
+            if (fwdIdx >= 0) {
+                val factor =
+                    (1.0 - fwdIdx * MusicBrainParams.RELATED_GRAPH_RANK_DECAY)
+                        .coerceAtLeast(MusicBrainParams.RELATED_GRAPH_MIN_FACTOR)
+                best = maxOf(best, MusicBrainParams.RELATED_GRAPH_BASE_WEIGHT * factor)
+            }
+            val revIdx = brain.artistRelated[artistKey]?.indexOf(anchor) ?: -1
+            if (revIdx >= 0) {
+                val factor =
+                    (1.0 - revIdx * MusicBrainParams.RELATED_GRAPH_RANK_DECAY)
+                        .coerceAtLeast(MusicBrainParams.RELATED_GRAPH_MIN_FACTOR)
+                best = maxOf(best, MusicBrainParams.RELATED_GRAPH_REVERSE_WEIGHT * factor)
+            }
+        }
+        return best
+    }
+
+    fun adjacencyScore(
+        brain: MusicBrain,
+        artistKey: String,
+        anchors: List<String>,
+    ): Double = maxOf(coocScore(brain, artistKey, anchors), relatedGraphScore(brain, artistKey, anchors))
+
     /** Time-of-day fit: purely additive, never a filter, damped when the bucket is thin. */
     fun contextScore(
         brain: MusicBrain,
@@ -155,13 +188,13 @@ internal object MusicBrainRanker {
         val act = squash(baseLevelActivation(brain, input.trackId, nowMs))
         val rot = keys.mapNotNull { brain.recentRotation[it] }.maxOrNull()?.coerceIn(0.0, 1.0) ?: 0.0
         val prox = (input.genre?.let { brain.genreAffinity[it] } ?: 0.0).coerceIn(0.0, 1.0)
-        val cooc = keys.maxOfOrNull { coocScore(brain, it, anchors) } ?: 0.0
+        val cooc = keys.maxOfOrNull { adjacencyScore(brain, it, anchors) } ?: 0.0
         val ctx = contextScore(brain, bucket, input.genre)
         val isSeen = keys.any { it in brain.seenArtists }
         val novel = if (keys.isEmpty() || isSeen) 0.0 else 1.0
         val discovery = w.discovery * novel * brain.discoveryAppetite
 
-        val lastPlayTs = brain.trackPlays[input.trackId]?.lastOrNull() ?: 0L
+        val lastPlayTs = brain.trackPlays[input.trackId]?.maxOrNull() ?: 0L
         val activeSessionBoost =
             if (surface == SURFACE_HEAVY_ROTATION && lastPlayTs > 0L) {
                 val hoursSince = ((nowMs - lastPlayTs).coerceAtLeast(0L)).toDouble() / 3_600_000.0
@@ -189,9 +222,19 @@ internal object MusicBrainRanker {
             } else {
                 1.0
             }
+        val quickPicksSatiety =
+            if (surface == SURFACE_QUICK_PICKS &&
+                brain.totalPlays >= MusicBrainParams.QUICK_PICKS_SATIETY_MIN_PLAYS &&
+                lastPlayTs > 0L &&
+                nowMs - lastPlayTs in 0L until MusicBrainParams.QUICK_PICKS_SATIETY_WINDOW_MS
+            ) {
+                MusicBrainParams.QUICK_PICKS_SATIETY_MULTIPLIER
+            } else {
+                1.0
+            }
         val fanEditPenalty = if (input.isFanEdit) MusicBrainParams.FAN_EDIT_MULTIPLIER else 1.0
         val langPenalty = MusicBrainLearn.languagePenaltyMultiplier(brain, input.language, nowMs)
-        return base * cooldown * skipCooldown * recentPlayPenalty * fanEditPenalty * langPenalty
+        return base * cooldown * skipCooldown * recentPlayPenalty * quickPicksSatiety * fanEditPenalty * langPenalty
     }
 
     fun surfaceTargetNovelty(
@@ -225,7 +268,7 @@ internal object MusicBrainRanker {
         input: MusicRankInput,
         anchors: List<String>,
     ): Boolean =
-        input.identityKeys().any { coocScore(brain, it, anchors) > 0.0 } ||
+        input.identityKeys().any { adjacencyScore(brain, it, anchors) > 0.0 } ||
             (input.genre?.let { brain.genreAffinity[it] } ?: 0.0) > MusicBrainParams.ADJACENT_GENRE_THRESHOLD
 
     /**

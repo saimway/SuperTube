@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.aedev.flow.R
+import io.github.aedev.flow.data.music.model.MUSIC_GENRE_SOURCE_PREFIX
 import io.github.aedev.flow.data.music.model.MusicItemType
 import io.github.aedev.flow.data.music.model.MusicPlaylist
 import io.github.aedev.flow.data.music.model.MusicTrack
@@ -26,6 +27,7 @@ import io.github.aedev.flow.ui.components.music.header.MusicSectionAction
 import io.github.aedev.flow.ui.components.music.item.MusicTrackItem
 import io.github.aedev.flow.ui.components.music.sheet.MusicCollectionActionItem
 import io.github.aedev.flow.ui.components.music.sheet.toCollectionActionItem
+import io.github.aedev.flow.ui.components.shared.FlowErrorState
 import io.github.aedev.flow.ui.components.shared.FlowFeedProgress
 import io.github.aedev.flow.ui.screens.music.MusicUiState
 
@@ -53,6 +55,7 @@ fun LazyListScope.musicHomeFeed(
     onTrackMenu: (MusicTrack) -> Unit,
     onCollectionMenu: (MusicCollectionActionItem) -> Unit,
     onLoadMore: () -> Unit,
+    onChipRetry: () -> Unit = {},
 ) {
     val downloaded = uiState.downloadedTrackIds
 
@@ -84,7 +87,163 @@ fun LazyListScope.musicHomeFeed(
         }
     }
 
-    if (uiState.selectedFilter == null) yourLibrary(library, onArtistClick)
+    val selectedChip = uiState.selectedHomeChip
+    if (selectedChip != null) {
+        val moodPlayFrom = MUSIC_GENRE_SOURCE_PREFIX + selectedChip.title
+        when {
+            uiState.isChipLoading && uiState.chipSections.isEmpty() -> {
+                item(key = "chip_loading") { FlowFeedProgress() }
+            }
+
+            uiState.chipSections.isEmpty() -> {
+                item(key = "chip_empty") {
+                    FlowErrorState(
+                        error = uiState.chipError ?: stringResource(R.string.mood_feed_empty),
+                        onRetry = onChipRetry,
+                    )
+                }
+            }
+
+            else -> {
+                val moodSongs =
+                    uiState.chipSections
+                        .flatMap { it.tracks }
+                        .filterNot { it.isCollection }
+                        .distinctBy { it.videoId }
+                val moodGridItems =
+                    moodSongs
+                        .take(18)
+                        .ifEmpty {
+                            uiState.chipSections
+                                .first()
+                                .tracks
+                                .take(18)
+                        }
+                if (moodGridItems.isNotEmpty()) {
+                    item(key = "chip_grid:${selectedChip.title}") {
+                        SpeedDialSection(
+                            speedDialTracks = moodGridItems,
+                            title = selectedChip.title,
+                            subtitle = stringResource(R.string.mood_mix_subtitle),
+                            playFrom = moodPlayFrom,
+                            downloadedTrackIds = downloaded,
+                            onSongClick = onSongClick,
+                            onTrackMenu = onTrackMenu,
+                            onCollectionClick = { item ->
+                                if (item.itemType == MusicItemType.ARTIST) {
+                                    onArtistClick(item.videoId)
+                                } else {
+                                    onAlbumClick(item.videoId)
+                                }
+                            },
+                        )
+                    }
+                }
+                val mixSongs = moodSongs.take(20)
+                if (mixSongs.size >= 4) {
+                    item(key = "chip_mixes:${selectedChip.title}") {
+                        MusicQuickPicksShelf(
+                            title = stringResource(R.string.section_song_mixes),
+                            subtitle = selectedChip.title,
+                            tracks = mixSongs,
+                            keyNamespace = "chip_mixes_${selectedChip.title}",
+                            downloadedTrackIds = downloaded,
+                            action =
+                                mixSongs.firstOrNull()?.let { first ->
+                                    MusicSectionAction.PlayAll { onSongClick(first, moodSongs, moodPlayFrom) }
+                                },
+                            onTrackClick = { onSongClick(it, moodSongs, moodPlayFrom) },
+                            onTrackMenu = onTrackMenu,
+                        )
+                    }
+                }
+                val mixSongIds = mixSongs.mapTo(HashSet()) { it.videoId }
+                uiState.chipSections.forEachIndexed { index, section ->
+                    val allAlreadyInMixes =
+                        mixSongs.size >= 4 &&
+                            section.tracks.all { !it.isCollection && it.videoId in mixSongIds }
+                    if (allAlreadyInMixes) return@forEachIndexed
+                    item(key = "chip_section:${selectedChip.title}:$index:${section.title}") {
+                        MusicTrackCardShelf(
+                            title = section.title,
+                            subtitle = section.label ?: section.subtitle,
+                            tracks = section.tracks,
+                            keyNamespace = "chip_${selectedChip.title}_${index}_${section.title}",
+                            downloadedTrackIds = downloaded,
+                            onTrackClick = {
+                                onSongClick(
+                                    it,
+                                    section.tracks.filterNot { track -> track.isCollection },
+                                    moodPlayFrom,
+                                )
+                            },
+                            onTrackMenu = onTrackMenu,
+                            onCollectionClick = { item ->
+                                if (item.itemType == MusicItemType.ARTIST) {
+                                    onArtistClick(item.videoId)
+                                } else {
+                                    onAlbumClick(item.videoId)
+                                }
+                            },
+                            onCollectionMenu = { item ->
+                                if (item.itemType != MusicItemType.ARTIST) trackCollectionMenu(item)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    if (uiState.selectedFilter != null) {
+        if (uiState.isSearching) {
+            item(key = "filter_loading") { FlowFeedProgress() }
+        } else {
+            items(uiState.allSongs.distinctBy { it.videoId }, key = { "filtered:${it.videoId}" }) { track ->
+                MusicTrackItem(
+                    track = track,
+                    isDownloaded = downloaded.contains(track.videoId),
+                    onClick = { onSongClick(track, uiState.allSongs, uiState.selectedFilter) },
+                    onLongClick = { onTrackMenu(track) },
+                    onMenuClick = { onTrackMenu(track) },
+                )
+            }
+        }
+        return
+    }
+
+    // Lead Main Music Home with Song mixes (slow-drift suggestions) and 3×3 Speed dial.
+    if (shown(MusicHomeShelf.QUICK_PICKS) && quickPickTracks.isNotEmpty()) {
+        item(key = "quick_picks") {
+            MusicQuickPicksShelf(
+                title = stringResource(R.string.section_song_mixes),
+                subtitle = stringResource(R.string.song_mixes_subtitle),
+                tracks = quickPickTracks,
+                downloadedTrackIds = downloaded,
+                state = quickPicksGridState,
+                action =
+                    quickPickTracks.firstOrNull()?.let { first ->
+                        MusicSectionAction.PlayAll { onSongClick(first, quickPickTracks, "quick_picks") }
+                    },
+                onTrackClick = { onSongClick(it, quickPickTracks, "quick_picks") },
+                onTrackMenu = onTrackMenu,
+            )
+        }
+    }
+
+    if (shown(MusicHomeShelf.SPEED_DIAL) && speedDialTracks.isNotEmpty()) {
+        item(key = "speed_dial") {
+            SpeedDialSection(
+                speedDialTracks = speedDialTracks,
+                downloadedTrackIds = downloaded,
+                onSongClick = onSongClick,
+                onTrackMenu = onTrackMenu,
+            )
+        }
+    }
+
+    yourLibrary(library, onArtistClick)
 
     if (shown(MusicHomeShelf.LISTEN_AGAIN) && uiState.listenAgain.isNotEmpty()) {
         item(key = "listen_again") {
@@ -106,23 +265,6 @@ fun LazyListScope.musicHomeFeed(
         }
     }
 
-    if (uiState.selectedFilter != null) {
-        if (uiState.isSearching) {
-            item(key = "filter_loading") { FlowFeedProgress() }
-        } else {
-            items(uiState.allSongs.distinctBy { it.videoId }, key = { "filtered:${it.videoId}" }) { track ->
-                MusicTrackItem(
-                    track = track,
-                    isDownloaded = downloaded.contains(track.videoId),
-                    onClick = { onSongClick(track, uiState.allSongs, uiState.selectedFilter) },
-                    onLongClick = { onTrackMenu(track) },
-                    onMenuClick = { onTrackMenu(track) },
-                )
-            }
-        }
-        return
-    }
-
     if (shown(MusicHomeShelf.ON_REPEAT) && uiState.onRepeatTracks.isNotEmpty()) {
         item(key = "on_repeat") {
             BrainShelf(
@@ -142,17 +284,6 @@ fun LazyListScope.musicHomeFeed(
                 title = stringResource(rotationBucket.rotationTitleRes()),
                 tracks = uiState.rotationTracks,
                 playFrom = "rotation",
-                onSongClick = onSongClick,
-                onTrackMenu = onTrackMenu,
-            )
-        }
-    }
-
-    if (shown(MusicHomeShelf.SPEED_DIAL) && speedDialTracks.isNotEmpty()) {
-        item(key = "speed_dial") {
-            SpeedDialSection(
-                speedDialTracks = speedDialTracks,
-                downloadedTrackIds = downloaded,
                 onSongClick = onSongClick,
                 onTrackMenu = onTrackMenu,
             )
@@ -205,7 +336,8 @@ fun LazyListScope.musicHomeFeed(
             }
 
             HomeSectionType.QUICK_PICKS -> {
-                quickPicks(quickPickTracks, downloaded, quickPicksGridState, onSongClick, onTrackMenu)
+                // Anchored at the top as Song mixes so it is never emitted twice.
+                Unit
             }
 
             HomeSectionType.FROM_COMMUNITY -> {

@@ -132,6 +132,15 @@ class MusicViewModel
         )
 
         private val shelfAutoRefreshCooldownMs = 8L * 60L * 1000L
+        private val suggestionsAutoEvolveCooldownMs = 18L * 60L * 1000L
+        private val chipCacheTtlMs = 10L * 60L * 1000L
+        private val chipSectionCache = ConcurrentHashMap<String, Pair<Long, List<MusicSection>>>()
+
+        @Volatile
+        private var chipFilterJob: Job? = null
+
+        @Volatile
+        private var listensSinceSuggestionsEvolve = 0
 
         @Volatile
         private var lastQuickPicksBuildMs = 0L
@@ -264,20 +273,22 @@ class MusicViewModel
                     .drop(1)
                     .collectLatest {
                         val now = System.currentTimeMillis()
+                        listensSinceSuggestionsEvolve += 1
                         val hasStableQuickPicks =
                             _uiState.value.forYouTracks.size >= 12 && !lastQuickPicksUsedDiscoveryOnly
-                        val quickPicksCooling =
+                        val suggestionsCooling =
                             hasStableQuickPicks &&
                                 lastQuickPicksBuildMs > 0L &&
-                                now - lastQuickPicksBuildMs < shelfAutoRefreshCooldownMs
+                                now - lastQuickPicksBuildMs < suggestionsAutoEvolveCooldownMs &&
+                                listensSinceSuggestionsEvolve < 3
                         if (isUiVisible()) {
                             refreshLocalShelves()
-                            if (!quickPicksCooling) {
-                                rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value)
+                            if (!suggestionsCooling) {
+                                rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value, forceReplace = false)
                             }
                         } else {
                             localShelvesStale = true
-                            if (!quickPicksCooling) quickPicksStale = true
+                            if (!suggestionsCooling) quickPicksStale = true
                         }
                     }
             }
@@ -334,11 +345,16 @@ class MusicViewModel
                                 listenAgain = state.listenAgain.filterNot { it.shouldDrop() },
                                 recommendedTracks = state.recommendedTracks.filterNot { it.shouldDrop() },
                                 dailyDiscover = state.dailyDiscover.filterNot { it.recommendation.shouldDrop() },
+                                chipSections =
+                                    state.chipSections.mapNotNull { section ->
+                                        val remaining = section.tracks.filterNot { it.shouldDrop() }
+                                        if (remaining.isEmpty()) null else section.copy(tracks = remaining)
+                                    },
                             )
                         }
                         if (_uiState.value.forYouTracks.size < 12) {
                             if (isUiVisible()) {
-                                rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value)
+                                rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value, forceReplace = false)
                             } else {
                                 quickPicksStale = true
                             }
@@ -359,7 +375,7 @@ class MusicViewModel
                         localShelvesStale = false
                         quickPicksStale = false
                         if (needsLocal) refreshLocalShelves()
-                        if (needsQuickPicks) rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value)
+                        if (needsQuickPicks) rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value, forceReplace = false)
                     }
                 }
             }
@@ -392,7 +408,7 @@ class MusicViewModel
                     val favoritesChanged = currentFavIds != lastSpeedDialFavoriteIds
                     val (history, forYou, listenAgain) = coldFallback
 
-                    val heavy = runSuspendCatching { musicBrain.heavyRotationTracks(26) }.getOrDefault(emptyList())
+                    val heavy = runSuspendCatching { musicBrain.heavyRotationTracks(27) }.getOrDefault(emptyList())
                     val timeOfDay = runSuspendCatching { musicBrain.timeOfDayTracks(12) }.getOrDefault(emptyList())
                     val activeTrack = currentTrack?.takeIf { it.videoId.isNotBlank() && it.itemType == MusicItemType.SONG }
                     val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
@@ -523,7 +539,10 @@ class MusicViewModel
          * seed's own artist when different-creator similar tracks exist) plus balanced favorite
          * & similar-artist lanes and a small charts discovery garnish.
          */
-        private suspend fun rebuildQuickPicks(current: MusicTrack?) {
+        private suspend fun rebuildQuickPicks(
+            current: MusicTrack?,
+            forceReplace: Boolean = false,
+        ) {
             try {
                 val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
                 val avoidedLangs = musicBrain.avoidedLanguagesNow()
@@ -620,10 +639,21 @@ class MusicViewModel
                         "relatedFromGraph=${relatedFromGraph.get()} relatedFromNetwork=${relatedFromNetwork.get()}",
                 )
                 if (mixed.size >= 4) {
+                    val evolved =
+                        MusicHomeShelvesPolicy.evolveSuggestionsSlowly(
+                            existing = _uiState.value.forYouTracks,
+                            freshRanked = mixed,
+                            forceReplace = forceReplace || lastQuickPicksUsedDiscoveryOnly,
+                            limit = MusicQuickPicks.TARGET,
+                            skippedIds = skippedIds,
+                            hiddenArtists = hidden,
+                            avoidedLanguages = avoidedLangs,
+                        )
                     lastQuickPicksBuildMs = System.currentTimeMillis()
                     lastQuickPicksUsedDiscoveryOnly = personalLanes.sumOf { it.size } == 0
+                    listensSinceSuggestionsEvolve = 0
                     quickPicksComposed = true
-                    _uiState.update { it.copy(forYouTracks = mixed) }
+                    _uiState.update { it.copy(forYouTracks = evolved) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -977,10 +1007,21 @@ class MusicViewModel
                             }
                         }
 
-                        _uiState.update { it.copy(isLoading = false) }
+                        _uiState.update { state ->
+                            state.copy(
+                                isLoading = false,
+                                homeChips = state.homeChips.ifEmpty { MusicRecommendationAlgorithm.defaultMoodChips() },
+                            )
+                        }
                     }
                 } else {
-                    _uiState.update { it.copy(isLoading = true, error = null) }
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoading = true,
+                            error = null,
+                            homeChips = state.homeChips.ifEmpty { MusicRecommendationAlgorithm.defaultMoodChips() },
+                        )
+                    }
                 }
             }
 
@@ -1040,7 +1081,7 @@ class MusicViewModel
 
                     // First composition of the multi-lane Quick Picks: seeds from the
                     // current track (if any) and history, discovery lane from the charts.
-                    rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value)
+                    rebuildQuickPicks(EnhancedMusicPlayerManager.currentTrack.value, forceReplace = force)
                 }
 
             // 2. IMPORTANT: Home Sections (Dynamic Content)
@@ -1070,7 +1111,10 @@ class MusicViewModel
 
                 // Fetch Chips — ordered by learned genre/mood affinity so the
                 // moods the user actually plays lead the row (stable otherwise).
-                val homeChips = musicRecommendationAlgorithm.getHomeChips()
+                val homeChips =
+                    musicRecommendationAlgorithm
+                        .getHomeChips()
+                        .ifEmpty { MusicRecommendationAlgorithm.defaultMoodChips() }
                 val genreAffinity = musicBrain.genreAffinitySnapshot()
                 val orderedChips =
                     if (genreAffinity.isEmpty()) {
@@ -1691,26 +1735,133 @@ class MusicViewModel
         }
 
         fun setHomeChip(chip: HomePage.Chip?) {
-            _uiState.update { it.copy(selectedHomeChip = chip) }
-            if (chip != null && chip.endpoint != null) {
+            chipFilterJob?.cancel()
+            chipFilterJob = null
+            if (chip == null) {
+                _uiState.update {
+                    it.copy(
+                        selectedHomeChip = null,
+                        chipSections = emptyList(),
+                        isChipLoading = false,
+                        chipError = null,
+                    )
+                }
+                return
+            }
+            loadMoodChip(chip, forceRefresh = false)
+        }
+
+        fun retrySelectedChip() {
+            _uiState.value.selectedHomeChip?.let { loadMoodChip(it, forceRefresh = true) }
+        }
+
+        private fun loadMoodChip(
+            chip: HomePage.Chip,
+            forceRefresh: Boolean,
+        ) {
+            chipFilterJob?.cancel()
+            val cacheKey = chip.title.trim().lowercase()
+            if (!forceRefresh) {
+                val cached = chipSectionCache[cacheKey]
+                if (cached != null &&
+                    System.currentTimeMillis() - cached.first < chipCacheTtlMs &&
+                    cached.second.isNotEmpty()
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            selectedHomeChip = chip,
+                            chipSections = cached.second,
+                            isChipLoading = false,
+                            chipError = null,
+                        )
+                    }
+                    return
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    selectedHomeChip = chip,
+                    chipSections = emptyList(),
+                    isChipLoading = true,
+                    chipError = null,
+                )
+            }
+
+            chipFilterJob =
                 viewModelScope.launch(PerformanceDispatcher.networkIO) {
-                    _uiState.update { it.copy(isLoading = true) }
                     try {
-                        val response = YouTube.home(params = chip.endpoint.params).getOrNull()
-                        response?.let { home ->
-                            processHomeSections(musicRecommendationAlgorithm.parseHomeSections(home))
+                        val rawSections =
+                            withTimeoutOrNull(12_000L) {
+                                musicRecommendationAlgorithm.getMoodChipFeed(chip)
+                            }.orEmpty()
+                        val skippedIds = runSuspendCatching { musicBrain.skippedTrackIdsNow() }.getOrDefault(emptySet())
+                        val hidden = musicBrain.hiddenArtists.value
+                        val avoidedLangs = musicBrain.avoidedLanguagesNow()
+
+                        val refinedSections =
+                            rawSections.mapNotNull { section ->
+                                val (songs, collections) = section.tracks.partition { it.itemType == MusicItemType.SONG }
+                                val filteredSongs =
+                                    songs
+                                        .filter { track ->
+                                            track.videoId.isNotBlank() &&
+                                                !track.isVideoSong &&
+                                                track.videoId !in skippedIds &&
+                                                !track.isHiddenArtist(hidden) &&
+                                                (avoidedLangs.isEmpty() || musicDetectLanguage(track.title, track.artist) !in avoidedLangs)
+                                        }.distinctBy { it.videoId }
+                                        .dedupeCanonicalSongs()
+                                val rankedSongs =
+                                    if (filteredSongs.size > 1) {
+                                        runSuspendCatching { musicBrain.rankTracks(filteredSongs, "quick_picks") }
+                                            .getOrDefault(filteredSongs)
+                                    } else {
+                                        filteredSongs
+                                    }
+                                val filteredCollections =
+                                    collections
+                                        .filter { item -> item.videoId.isNotBlank() && !item.isHiddenArtist(hidden) }
+                                        .distinctBy { it.videoId }
+                                val combined = rankedSongs + filteredCollections
+                                if (combined.isEmpty()) null else section.copy(tracks = combined)
+                            }
+
+                        if (_uiState.value.selectedHomeChip?.title != chip.title) return@launch
+
+                        if (refinedSections.isNotEmpty()) {
+                            chipSectionCache[cacheKey] = System.currentTimeMillis() to refinedSections
+                            _uiState.update {
+                                it.copy(
+                                    chipSections = refinedSections,
+                                    isChipLoading = false,
+                                    chipError = null,
+                                )
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    chipSections = emptyList(),
+                                    isChipLoading = false,
+                                    chipError = context.getString(R.string.mood_feed_empty),
+                                )
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.e("MusicViewModel", "Error filtering by chip", e)
-                    } finally {
-                        _uiState.update { it.copy(isLoading = false) }
+                        Log.e("MusicViewModel", "Error filtering by chip ${chip.title}", e)
+                        if (_uiState.value.selectedHomeChip?.title == chip.title) {
+                            _uiState.update {
+                                it.copy(
+                                    chipSections = emptyList(),
+                                    isChipLoading = false,
+                                    chipError = context.getString(R.string.mood_feed_empty),
+                                )
+                            }
+                        }
                     }
                 }
-            } else {
-                loadMusicContent()
-            }
         }
 
         fun retry() {
@@ -1721,12 +1872,18 @@ class MusicViewModel
             lastQuickPicksBuildMs = 0L
             lastSpeedDialBuildMs = 0L
             lastSpeedDialCoreSize = -1
+            listensSinceSuggestionsEvolve = 0
             localShelvesStale = false
             quickPicksStale = false
+            chipSectionCache.clear()
             relatedCache.clear()
             artistDetailsCache.clear()
+            val activeChip = _uiState.value.selectedHomeChip
             _uiState.update { it.copy(isLoading = true) }
             loadMusicContent(force = true)
+            if (activeChip != null) {
+                loadMoodChip(activeChip, forceRefresh = true)
+            }
         }
 
         /**
@@ -1962,6 +2119,9 @@ data class MusicUiState(
     val dailyMixSections: List<MusicSection> = emptyList(),
     val homeChips: List<HomePage.Chip> = emptyList(),
     val selectedHomeChip: HomePage.Chip? = null,
+    val chipSections: List<MusicSection> = emptyList(),
+    val isChipLoading: Boolean = false,
+    val chipError: String? = null,
     val brainMaturity: String? = null, // "cold_start" / "warming" / "mature" — steers section order
     val explorePage: io.github.aedev.flow.innertube.pages.ExplorePage? = null,
     val moodsAndGenres: List<MoodAndGenres> = emptyList(),

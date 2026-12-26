@@ -6,6 +6,8 @@
 
 package io.github.aedev.flow.ui.components.music.section
 
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -156,6 +158,7 @@ fun <T> MusicTrackShelf(
 ) {
     val uniqueItems = remember(items) { items.distinctBy(key) }
     if (uniqueItems.isEmpty()) return
+    val snapFlingBehavior = rememberSnapFlingBehavior(lazyGridState = state, snapPosition = SnapPosition.Start)
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (title != null) {
@@ -164,6 +167,7 @@ fun <T> MusicTrackShelf(
         LazyHorizontalGrid(
             rows = GridCells.Fixed(rows),
             state = state,
+            flingBehavior = snapFlingBehavior,
             contentPadding = PaddingValues(horizontal = Dimensions.ContentPaddingHorizontal),
             horizontalArrangement = Arrangement.spacedBy(TrackShelfColumnSpacing),
             verticalArrangement = Arrangement.spacedBy(FlowSegmentedGap),

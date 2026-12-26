@@ -2340,7 +2340,12 @@
     <string name="music_persona_empty">Play some music and the engine will start learning</string>
     <string name="section_daily_discover">Your Daily Discover</string>
     <string name="section_quick_picks">Quick picks</string>
+    <string name="section_song_mixes">Song mixes</string>
+    <string name="song_mixes_subtitle">Slowly tailored to your taste</string>
     <string name="section_speed_dial">Speed dial</string>
+    <string name="speed_dial_subtitle">Your frequent plays</string>
+    <string name="mood_mix_subtitle">Picked for this vibe</string>
+    <string name="mood_feed_empty">Couldn\'t load this mood right now</string>
     <string name="shuffle_play">Shuffle play</string>
     <string name="feeling_lucky">Feeling lucky?</string>
     <string name="daily_discover_sounds_like">Sounds like %1$s</string>

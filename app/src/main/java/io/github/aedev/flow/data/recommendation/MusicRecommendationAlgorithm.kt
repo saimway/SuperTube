@@ -17,6 +17,7 @@ import io.github.aedev.flow.innertube.models.SongItem
 import io.github.aedev.flow.innertube.models.WatchEndpoint
 import io.github.aedev.flow.innertube.models.YTItem
 import io.github.aedev.flow.innertube.pages.HomePage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -63,6 +64,14 @@ class MusicRecommendationAlgorithm
             private const val KEY_LAST_CONTINUATION = "last_continuation"
             private const val KEY_LAST_CACHE_LOCALE = "last_cache_region"
             private val cacheJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+            private val DEFAULT_MOOD_TITLES =
+                listOf("Relax", "Party", "Energize", "Feel good", "Workout", "Focus", "Commute", "Romance", "Sleep")
+
+            fun defaultMoodChips(): List<HomePage.Chip> =
+                DEFAULT_MOOD_TITLES.map { title ->
+                    HomePage.Chip(title = title, endpoint = null, deselectEndPoint = null)
+                }
         }
 
         private val cachePrefs by lazy {
@@ -166,6 +175,8 @@ class MusicRecommendationAlgorithm
                         val sections = parseHomeSections(homePage)
                         return@withContext sections to homePage.continuation
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "Error loading home continuation", e)
                 }
@@ -216,6 +227,8 @@ class MusicRecommendationAlgorithm
 
                     return sections to homePage.continuation
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error fetching Music Home", e)
             }
@@ -325,6 +338,8 @@ class MusicRecommendationAlgorithm
                                         addCandidate(song, candidates, seenIds)
                                     }
                                 }
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 Log.e(TAG, "Error fetching related for ${seed.title}", e)
                             }
@@ -346,6 +361,8 @@ class MusicRecommendationAlgorithm
                                         addCandidate(song, candidates, seenIds)
                                     }
                                 }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             Log.e(TAG, "Error fetching charts", e)
                         }
@@ -499,10 +516,94 @@ class MusicRecommendationAlgorithm
                             .filterNot { it.isVideoSong }
                             .map { mapSongItem(it) }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "Error fetching genre content for $genre", e)
                 }
                 return@withContext emptyList()
+            }
+
+        /**
+         * Fetches a mood/vibe chip feed from InnerTube and falls back to mood-targeted songs and
+         * playlists whenever InnerTube returns empty or a chip has no endpoint.
+         */
+        suspend fun getMoodChipFeed(chip: HomePage.Chip): List<MusicSection> =
+            withContext(Dispatchers.IO) {
+                val endpoint = chip.endpoint
+                val fromHome =
+                    if (endpoint != null) {
+                        try {
+                            youTube
+                                .home(
+                                    params = endpoint.params,
+                                    browseId = endpoint.browseId.ifBlank { "FEmusic_home" },
+                                ).getOrNull()
+                                ?.let(::parseHomeSections)
+                                .orEmpty()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Mood chip fetch failed for ${chip.title}", e)
+                            emptyList()
+                        }
+                    } else {
+                        emptyList()
+                    }
+
+                if (fromHome.isNotEmpty()) {
+                    val hasSongs =
+                        fromHome.any { section ->
+                            section.tracks.any { it.itemType == MusicItemType.SONG && !it.isVideoSong }
+                        }
+                    if (hasSongs) return@withContext fromHome
+                    val supplementalSongs = getGenreContent(chip.title).dedupeCanonicalSongs()
+                    return@withContext if (supplementalSongs.isNotEmpty()) {
+                        listOf(MusicSection(title = "${chip.title} mixes", tracks = supplementalSongs)) + fromHome
+                    } else {
+                        fromHome
+                    }
+                }
+
+                getMoodFallbackSections(chip.title)
+            }
+
+        private suspend fun getMoodFallbackSections(moodTitle: String): List<MusicSection> =
+            coroutineScope {
+                val songsDeferred =
+                    async {
+                        getGenreContent(moodTitle).dedupeCanonicalSongs()
+                    }
+                val playlistsDeferred =
+                    async {
+                        try {
+                            youTube
+                                .search(
+                                    query = "$moodTitle mix",
+                                    filter = YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST,
+                                ).getOrNull()
+                                ?.items
+                                .orEmpty()
+                                .filterIsInstance<PlaylistItem>()
+                                .mapNotNull(::mapYTItem)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Mood playlist fallback failed for $moodTitle", e)
+                            emptyList()
+                        }
+                    }
+
+                val songs = songsDeferred.await()
+                val playlists = playlistsDeferred.await()
+                buildList {
+                    if (songs.isNotEmpty()) {
+                        add(MusicSection(title = "$moodTitle picks", tracks = songs))
+                    }
+                    if (playlists.isNotEmpty()) {
+                        add(MusicSection(title = "$moodTitle playlists", tracks = playlists))
+                    }
+                }
             }
 
         private fun parseViewCount(text: String?): Long {

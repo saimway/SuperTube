@@ -46,6 +46,7 @@ internal object LyricsMatching {
     private val TOPIC_SUFFIX = Regex("""(?i)\s*-\s*Topic""")
     private val APOSTROPHES = Regex("""['’`]""")
     private val NON_WORD = Regex("""[^\p{L}\p{N}]+""")
+    private val WHITESPACE_COLLAPSE = Regex("""\s+""")
 
     private val VERSION_KEYWORDS =
         listOf(
@@ -73,7 +74,7 @@ internal object LyricsMatching {
             .replace(FEAT_TRAILING, "")
             .replace(PACKAGING_BRACKET, "")
             .replace(PACKAGING_SUFFIX, "")
-            .replace(Regex("""\s+"""), " ")
+            .replace(WHITESPACE_COLLAPSE, " ")
             .trim()
             .ifBlank { raw.trim() }
 

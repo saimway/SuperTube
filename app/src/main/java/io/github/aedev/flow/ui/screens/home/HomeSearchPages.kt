@@ -115,8 +115,8 @@ internal class HomeSearchPages(
     // Callers hold the mutex: it reads the kept next pages.
     private fun productiveQuery(origins: Map<String, HomeCardOrigin>): String? =
         origins.values
-            .filter { it.kind == HomeCardOrigin.Kind.SEARCH && it.detail != null }
-            .groupingBy { it.detail!! }
+            .mapNotNull { if (it.kind == HomeCardOrigin.Kind.SEARCH) it.detail else null }
+            .groupingBy { it }
             .eachCount()
             .filter { (query, cards) -> cards >= PRODUCTIVE_CARDS && nextPage.keys.any { it.query == query } }
             .maxByOrNull { it.value }

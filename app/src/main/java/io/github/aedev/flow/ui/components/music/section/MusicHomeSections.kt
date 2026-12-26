@@ -254,6 +254,7 @@ fun MusicQuickPicksShelf(
     onTrackClick: (MusicTrack) -> Unit,
     onTrackMenu: (MusicTrack) -> Unit,
     modifier: Modifier = Modifier,
+    keyNamespace: String = "quick_picks",
     subtitle: String? = null,
     action: MusicSectionAction? = null,
     downloadedTrackIds: Set<String> = emptySet(),
@@ -264,7 +265,7 @@ fun MusicQuickPicksShelf(
     MusicTrackShelf(
         title = title,
         items = tracks,
-        key = { "quick_picks:${it.videoId}" },
+        key = { "$keyNamespace:${it.videoId}" },
         modifier = modifier,
         subtitle = subtitle,
         action = action,
@@ -274,11 +275,12 @@ fun MusicQuickPicksShelf(
             track = track,
             density = MusicItemDensity.Compact,
             isDownloaded = downloadedTrackIds.contains(track.videoId),
-            showMenu = false,
+            showMenu = true,
             shape = shape,
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             onClick = { onTrackClick(track) },
             onLongClick = { onTrackMenu(track) },
+            onMenuClick = { onTrackMenu(track) },
             modifier = Modifier.width(rowWidth),
         )
     }

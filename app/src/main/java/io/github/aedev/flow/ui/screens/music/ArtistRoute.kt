@@ -5,10 +5,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aedev.flow.data.music.model.MusicTrack
 
 /** The artist page for [channelId] through its loading and error states, as every shell opens it. */
@@ -24,7 +24,7 @@ internal fun ArtistRoute(
     onStartRadio: (MusicTrack) -> Unit,
     musicViewModel: MusicViewModel = sharedMusicViewModel(),
 ) {
-    val uiState by musicViewModel.uiState.collectAsState()
+    val uiState by musicViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(channelId) {
         musicViewModel.fetchArtistDetails(channelId)

@@ -178,11 +178,12 @@ internal fun blendFeedSources(
     val skipped = FeedSource.entries.associateWith { java.util.ArrayDeque<FeedCandidate>() }
 
     fun take(candidate: FeedCandidate?): Boolean {
-        val cap = if (candidate != null && candidate.video.channelId in singleChannels) 1 else perChannel
+        if (candidate == null) return false
+        val cap = if (candidate.video.channelId in singleChannels) 1 else perChannel
         return addUniqueCandidate(candidate, out, channelCounts, usedVideoIds, cap).also { added ->
             if (added) {
-                addedBySource[candidate!!.source] = (addedBySource[candidate.source] ?: 0) + 1
-            } else if (candidate != null && perChannel == 1 && candidate.video.id !in usedVideoIds) {
+                addedBySource[candidate.source] = (addedBySource[candidate.source] ?: 0) + 1
+            } else if (perChannel == 1 && candidate.video.id !in usedVideoIds) {
                 skipped.getValue(candidate.source).addLast(candidate)
             }
         }

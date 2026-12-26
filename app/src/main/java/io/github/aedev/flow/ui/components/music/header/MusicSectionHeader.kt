@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -44,6 +45,10 @@ sealed interface MusicSectionAction {
     val onClick: () -> Unit
 
     data class PlayAll(
+        override val onClick: () -> Unit,
+    ) : MusicSectionAction
+
+    data class Shuffle(
         override val onClick: () -> Unit,
     ) : MusicSectionAction
 
@@ -122,6 +127,10 @@ fun MusicSectionHeader(
                     PlayAllButton(onClick = action.onClick)
                 }
 
+                is MusicSectionAction.Shuffle -> {
+                    ShuffleButton(onClick = action.onClick)
+                }
+
                 is MusicSectionAction.SeeAll -> {
                     IconButton(
                         onClick = action.onClick,
@@ -182,6 +191,29 @@ private fun PlayAllButton(onClick: () -> Unit) {
         Spacer(modifier = Modifier.width(ButtonDefaults.iconSpacingFor(height)))
         Text(
             text = stringResource(R.string.action_play_all),
+            style = ButtonDefaults.textStyleFor(height),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ShuffleButton(onClick: () -> Unit) {
+    val height = ButtonDefaults.ExtraSmallContainerHeight
+    FilledTonalButton(
+        onClick = onClick,
+        shapes = ButtonDefaults.shapesFor(height),
+        contentPadding = ButtonDefaults.contentPaddingFor(height, hasStartIcon = true),
+        modifier = Modifier.heightIn(min = height),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Shuffle,
+            contentDescription = null,
+            modifier = Modifier.size(ButtonDefaults.iconSizeFor(height)),
+        )
+        Spacer(modifier = Modifier.width(ButtonDefaults.iconSpacingFor(height)))
+        Text(
+            text = stringResource(R.string.shuffle),
             style = ButtonDefaults.textStyleFor(height),
         )
     }

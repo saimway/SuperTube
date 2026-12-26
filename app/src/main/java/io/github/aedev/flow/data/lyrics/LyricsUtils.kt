@@ -15,6 +15,11 @@ object LyricsUtils {
     private val AGENT_REGEX = "\\{agent:([^}]+)\\}".toRegex()
     private val BACKGROUND_REGEX = "^\\{bg\\}".toRegex()
     private val HTML_NUMERIC_ENTITY_REGEX = "&#(x?[0-9A-Fa-f]+);".toRegex()
+    private val TRAILING_BRACKET_TIME_REGEX = "\\[(\\d{1,2}):(\\d{2})\\.(\\d{2,3})\\]\\s*$".toRegex()
+    private val WHITESPACE_REGEX = "\\s+".toRegex()
+    private val RICH_SYNC_ANGLE_TIME_REGEX = "<\\d{1,2}:\\d{2}\\.\\d{2,3}>\\s*".toRegex()
+    private val SPACE_BEFORE_PUNCT_REGEX = "\\s+([,.;:!?%])".toRegex()
+    private val TRAILING_RICH_SYNC_END_REGEX = "^(?:<|\\[)(\\d{1,2}):(\\d{2})\\.(\\d{2,3})(?:>|\\])$".toRegex()
     private val HTML_NAMED_ENTITIES =
         mapOf(
             "&amp;" to "&",
@@ -246,8 +251,8 @@ object LyricsUtils {
 
             val rawText =
                 match.groupValues[4]
-                    .replace(Regex("\\[(\\d{1,2}):(\\d{2})\\.(\\d{2,3})\\]\\s*$"), "")
-            val words = rawText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                    .replace(TRAILING_BRACKET_TIME_REGEX, "")
+            val words = rawText.trim().split(WHITESPACE_REGEX).filter { it.isNotBlank() }
             words.forEachIndexed { wordIndex, word ->
                 val wordStart = startTime + ((nextStart - startTime) * wordIndex / words.size.coerceAtLeast(1))
                 val wordEnd = startTime + ((nextStart - startTime) * (wordIndex + 1) / words.size.coerceAtLeast(1))
@@ -260,10 +265,10 @@ object LyricsUtils {
 
     private fun stripRichSyncTags(content: String): String =
         content
-            .replace(Regex("<\\d{1,2}:\\d{2}\\.\\d{2,3}>\\s*"), " ")
-            .replace(Regex("\\[\\d{1,2}:\\d{2}\\.\\d{2,3}\\]\\s*$"), " ")
-            .replace(Regex("\\s+"), " ")
-            .replace(Regex("\\s+([,.;:!?%])"), "$1")
+            .replace(RICH_SYNC_ANGLE_TIME_REGEX, " ")
+            .replace(TRAILING_BRACKET_TIME_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
+            .replace(SPACE_BEFORE_PUNCT_REGEX, "$1")
             .trim()
 
     private fun parseTrailingRichSyncEndTime(
@@ -272,7 +277,7 @@ object LyricsUtils {
     ): Long? {
         val trailing = content.substring(fromIndex).trim()
         val match =
-            Regex("^(?:<|\\[)(\\d{1,2}):(\\d{2})\\.(\\d{2,3})(?:>|\\])$").find(trailing)
+            TRAILING_RICH_SYNC_END_REGEX.find(trailing)
                 ?: return null
         return parseTimestamp(match.groupValues)
     }

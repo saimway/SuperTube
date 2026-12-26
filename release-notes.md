@@ -1,3 +1,34 @@
+# SuperTube v4.4 — Music Redesign, Working Mood Tabs & Reliability Audit
+
+SuperTube v4.4 brings a refreshed, frictionless Material 3 Expressive **Music Home** experience, fixes the top mood/vibe tabs end-to-end, upgrades the music recommendation engine with slow-drift Song mixes and taste-adjacent discovery, and hardens efficiency and crash safety across the codebase.
+
+## Highlights (v4.4)
+
+- **Original Material 3 Expressive Music Home**:
+  - **Song mixes (Suggestions)** now leads the top of Music Home as a snapping 4-row horizontal deck with `Play all` and per-row overflow menus.
+  - **Speed dial** right below Song mixes is now a crisp **3×3 paged visual artwork grid** (up to 27 frequent plays across 3 pages) with animated pill page indicators, clean scrim captions, and a header **Shuffle** button.
+  - Smooth scroll-to-top transitions when switching mood tabs and instant restore of your main Music Home when deselecting a tab.
+
+- **Working Mood & Vibe Subsections (`Relax`, `Party`, `Energize`, `Feel good`, `Workout`, etc.)**:
+  - Fixed the root InnerTube parser bug that silently dropped `musicResponsiveListItemRenderer` carousels and `musicShelfRenderer` list shelves on mood pages.
+  - Added resilient `getMoodChipFeed` with custom `browseId` support, safe null handling, automatic song+playlist fallbacks, 10-minute in-memory caching, rapid-tap job cancellation, and taste-ranked mood sections.
+  - Switching into a mood tab now opens a dedicated mood-filtered view (3×3 visual grid + 4-row Song mixes + mood shelves) without duplicate-shelf filtering hiding results.
+
+- **Smarter, Calmer Music Recommendations**:
+  - **Slow-Drift Suggestions**: Automatic Song mixes refreshes now keep Page 1 anchored, immediately prune skipped/hidden tracks, and gently rotate at most 25% of remaining slots (max 4 tracks per cycle) on a calm cadence (18 min cooldown or 3+ listens). Manual pull-to-refresh or cold start performs a full rebuild.
+  - **Fans-Also-Like Graph Adjacency**: `MusicBrainRanker` now incorporates YouTube's cached `artistRelated` edges in scoring and `isTasteAdjacent(...)` so related artists become true taste-adjacent discovery.
+  - **Gentle Intra-Session Satiety**: Tracks played within the last 25 minutes are lightly damped (`0.82x`) on Quick Picks once the brain is warm — keeping Suggestions fresh while leaving Heavy Rotation / On Repeat completely undamped.
+
+- **Codebase Reliability, Battery & Thread-Safety Fixes**:
+  - Reused `ProxyAwareClient` in `SponsorBlockRepository` and `PoTokenWebView` to eliminate per-request `OkHttpClient` thread/connection pool leaks.
+  - Replaced thread-unsafe shared `SimpleDateFormat` instances in `FlowCrashReportFormatter` and `PlayerDiagnostics` with immutable `DateTimeFormatter`.
+  - Switched `EnhancedMusicScreen`, `ArtistRoute`, `ArtistItemsScreen`, `MoodsAndGenresScreen`, `MusicSearchScreen`, `MusicSearchBody`, and `YouTubeBrowseScreen` to lifecycle-aware `collectAsStateWithLifecycle()`.
+  - Rethrew swallowed `CancellationException`s in `MusicRecommendationAlgorithm` and `SponsorBlockRepository` and replaced `e.printStackTrace()` with `Log.w`.
+  - Hoisted hot-path `Regex(...)` allocations in `LyricsUtils` and `LyricsMatching` to precompiled constants.
+  - Removed `!!` crash bombs in `YouTube.home`, `ChannelMemory`, `ShortsFeedOrdering`, `HomeFeedMixer`, and `HomeSearchPages`.
+
+---
+
 # SuperTube v4.3.1 — New Year Update (Music Crash Hotfix)
 
 SuperTube v4.3.1 fixes a critical crash when opening the **Music** section in v4.3 (`NullPointerException` inside `combine()` due to Kotlin property initialization order) and hardens 6 additional ViewModel and dispatcher init-order hazards across the app. It includes everything from the v4.3 New Year Update.
