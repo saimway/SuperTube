@@ -1026,17 +1026,19 @@ class YouTubeRepository
                 viewCount = viewCount,
                 uploadDate =
                     run {
+                        val textual = textualUploadDate
                         val date = uploadDate
                         when {
-                            textualUploadDate != null -> {
-                                textualUploadDate!!
+                            textual != null -> {
+                                textual
                             }
 
                             date != null -> {
                                 try {
-                                    val d = java.util.Date.from(date.offsetDateTime().toInstant())
-                                    val sdf = java.text.SimpleDateFormat("MMM dd, yyyy", java.util.Locale.getDefault())
-                                    sdf.format(d)
+                                    date
+                                        .offsetDateTime()
+                                        .atZoneSameInstant(java.time.ZoneId.systemDefault())
+                                        .format(UPLOAD_DATE_FORMATTER.withLocale(Locale.getDefault()))
                                 } catch (e: Exception) {
                                     "Unknown"
                                 }
@@ -1111,6 +1113,9 @@ class YouTubeRepository
 
         companion object {
             private const val TAG = "YouTubeRepository"
+            private val UPLOAD_DATE_FORMATTER =
+                java.time.format.DateTimeFormatter
+                    .ofPattern("MMM dd, yyyy")
             private const val COMMENT_AVATAR_FETCH_CONCURRENCY = 4
             private const val COMMENT_AVATAR_FETCH_TIMEOUT_MS = 6_000L
             private const val WATCH_NEXT_CACHE_SIZE = 3

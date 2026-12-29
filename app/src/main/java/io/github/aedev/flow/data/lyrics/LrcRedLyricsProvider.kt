@@ -57,7 +57,8 @@ class LrcRedLyricsProvider(
                     pick(search(shaped), request)
                         ?: pick(search(listOf("q" to if (artist.isBlank()) title else "$artist - $title")), request)
                         ?: error("No lrc.red match")
-                val document = get(hit.lyricsUrl!!.toHttpUrl()) ?: error("lrc.red document unavailable")
+                val lyricsUrl = hit.lyricsUrl ?: error("lrc.red match missing lyricsUrl")
+                val document = get(lyricsUrl.toHttpUrl()) ?: error("lrc.red document unavailable")
                 TTMLParser.parseTTMLToLyricsEntries(document).ifEmpty { error("lrc.red document has no lines") }
             }
         }

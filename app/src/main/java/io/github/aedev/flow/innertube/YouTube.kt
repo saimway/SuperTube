@@ -9,7 +9,6 @@ import io.github.aedev.flow.innertube.models.ArtistItem
 import io.github.aedev.flow.innertube.models.BrowseEndpoint
 import io.github.aedev.flow.innertube.models.GridRenderer
 import io.github.aedev.flow.innertube.models.MediaInfo
-import io.github.aedev.flow.innertube.models.MusicCarouselShelfRenderer
 import io.github.aedev.flow.innertube.models.MusicResponsiveHeaderRenderer
 import io.github.aedev.flow.innertube.models.MusicShelfRenderer
 import io.github.aedev.flow.innertube.models.PlaylistItem
@@ -1268,43 +1267,41 @@ object YouTube {
         runCatching {
             val response = innerTube.browse(WEB_REMIX, browseId).body<BrowseResponse>()
             if (browseId.contains("FEmusic_library_privately_owned_release_detail")) {
+                val detailHeader = response.header?.musicDetailHeaderRenderer ?: error("Missing album detail header")
                 val playlistId =
-                    response.header
-                        ?.musicDetailHeaderRenderer
-                        ?.menu
-                        ?.menuRenderer
-                        ?.topLevelButtons
+                    detailHeader.menu.menuRenderer
+                        .topLevelButtons
                         ?.firstOrNull()
                         ?.buttonRenderer
                         ?.navigationEndpoint
                         ?.watchPlaylistEndpoint
-                        ?.playlistId!!
+                        ?.playlistId ?: error("Missing album playlist id")
                 val albumItem =
                     AlbumItem(
                         browseId = browseId,
                         playlistId = playlistId,
                         title =
-                            response.header.musicDetailHeaderRenderer.title.runs
+                            detailHeader.title.runs
                                 ?.firstOrNull()
-                                ?.text!!,
+                                ?.text ?: error("Missing album title"),
                         artists =
-                            response.header.musicDetailHeaderRenderer.subtitle.runs?.filter { it.navigationEndpoint != null }?.map {
+                            detailHeader.subtitle.runs?.filter { it.navigationEndpoint != null }?.map {
                                 Artist(
                                     name = it.text,
                                     id = it.navigationEndpoint?.browseEndpoint?.browseId,
                                 )
                             },
                         year =
-                            response.header.musicDetailHeaderRenderer.subtitle.runs
+                            detailHeader.subtitle.runs
                                 ?.lastOrNull()
                                 ?.text
                                 ?.toIntOrNull(),
                         thumbnail =
-                            response.header.musicDetailHeaderRenderer.thumbnail.croppedSquareThumbnailRenderer
+                            detailHeader.thumbnail.croppedSquareThumbnailRenderer
                                 ?.thumbnail
                                 ?.thumbnails
-                                ?.lastOrNull()!!
-                                .url,
+                                ?.lastOrNull()
+                                ?.url ?: error("Missing album thumbnail"),
                         explicit = false,
                     )
                 return@runCatching AlbumPage(
@@ -1324,7 +1321,7 @@ object YouTube {
                             ?.getItems()
                             ?.mapNotNull {
                                 AlbumPage.getSong(it, albumItem)
-                            }!!
+                            }.orEmpty()
                             .toMutableList(),
                     otherVersions = emptyList(),
                 )
@@ -1339,41 +1336,22 @@ object YouTube {
                         ?.sectionListRenderer
                         ?.contents
                         ?.firstOrNull()
-                        ?.musicResponsiveHeaderRenderer
+                        ?.musicResponsiveHeaderRenderer ?: error("Missing album header")
                 val playlistId =
                     response.microformat
                         ?.microformatDataRenderer
                         ?.urlCanonical
-                        ?.substringAfterLast('=')!!
+                        ?.substringAfterLast('=') ?: error("Missing album playlist id")
                 val albumItem =
                     AlbumItem(
                         browseId = browseId,
                         playlistId = playlistId,
                         title =
-                            response.contents
-                                ?.twoColumnBrowseResultsRenderer
-                                ?.tabs
+                            header.title.runs
                                 ?.firstOrNull()
-                                ?.tabRenderer
-                                ?.content
-                                ?.sectionListRenderer
-                                ?.contents
-                                ?.firstOrNull()
-                                ?.musicResponsiveHeaderRenderer
-                                ?.title
-                                ?.runs
-                                ?.firstOrNull()
-                                ?.text!!,
+                                ?.text ?: error("Missing album title"),
                         artists =
-                            response.contents.twoColumnBrowseResultsRenderer.tabs
-                                .firstOrNull()
-                                ?.tabRenderer
-                                ?.content
-                                ?.sectionListRenderer
-                                ?.contents
-                                ?.firstOrNull()
-                                ?.musicResponsiveHeaderRenderer
-                                ?.straplineTextOne
+                            header.straplineTextOne
                                 ?.runs
                                 ?.oddElements()
                                 ?.map {
@@ -1381,36 +1359,19 @@ object YouTube {
                                         name = it.text,
                                         id = it.navigationEndpoint?.browseEndpoint?.browseId,
                                     )
-                                }!!,
+                                }.orEmpty(),
                         year =
-                            response.contents.twoColumnBrowseResultsRenderer.tabs
-                                .firstOrNull()
-                                ?.tabRenderer
-                                ?.content
-                                ?.sectionListRenderer
-                                ?.contents
-                                ?.firstOrNull()
-                                ?.musicResponsiveHeaderRenderer
-                                ?.subtitle
-                                ?.runs
+                            header.subtitle.runs
                                 ?.lastOrNull()
                                 ?.text
                                 ?.toIntOrNull(),
                         thumbnail =
-                            response.contents.twoColumnBrowseResultsRenderer.tabs
-                                .firstOrNull()
-                                ?.tabRenderer
-                                ?.content
-                                ?.sectionListRenderer
-                                ?.contents
-                                ?.firstOrNull()
-                                ?.musicResponsiveHeaderRenderer
-                                ?.thumbnail
+                            header.thumbnail
                                 ?.musicThumbnailRenderer
                                 ?.thumbnail
                                 ?.thumbnails
                                 ?.lastOrNull()
-                                ?.url!!,
+                                ?.url ?: error("Missing album thumbnail"),
                         explicit = AlbumPage.isExplicit(header),
                     )
                 return@runCatching AlbumPage(
@@ -1449,7 +1410,7 @@ object YouTube {
                     ?.getItems()
                     ?.mapNotNull {
                         AlbumPage.getSong(it, album)
-                    }!!
+                    }.orEmpty()
                     .toMutableList()
             var continuation = playlistShelf?.contents?.getContinuation()
             val seenContinuations = mutableSetOf<String>()
@@ -1626,7 +1587,7 @@ object YouTube {
                 }
 
                 response.continuationContents?.musicShelfContinuation != null -> {
-                    val musicShelfContinuation = response.continuationContents!!.musicShelfContinuation!!
+                    val musicShelfContinuation = response.continuationContents.musicShelfContinuation
                     ArtistItemsContinuationPage(
                         items =
                             musicShelfContinuation.contents?.getItems()?.mapNotNull {
@@ -1694,6 +1655,7 @@ object YouTube {
                 base?.musicResponsiveHeaderRenderer
                     ?: base?.musicEditablePlaylistDetailHeaderRenderer?.header?.musicResponsiveHeaderRenderer
                     ?: podcastHeader(playlistId)
+                    ?: error("Missing playlist header")
 
             val editable = base?.musicEditablePlaylistDetailHeaderRenderer != null
 
@@ -1702,11 +1664,9 @@ object YouTube {
                     PlaylistItem(
                         id = playlistId,
                         title =
-                            header
-                                ?.title
-                                ?.runs
+                            header.title.runs
                                 ?.firstOrNull()
-                                ?.text!!,
+                                ?.text ?: error("Missing playlist title"),
                         author =
                             header.straplineTextOne?.runs?.firstOrNull()?.let {
                                 Artist(
@@ -1725,7 +1685,7 @@ object YouTube {
                                 ?.thumbnail
                                 ?.thumbnails
                                 ?.lastOrNull()
-                                ?.url!!,
+                                ?.url ?: error("Missing playlist thumbnail"),
                         playEndpoint = null,
                         shuffleEndpoint =
                             header.buttons
@@ -1993,7 +1953,8 @@ object YouTube {
                 ?.tabRenderer
                 ?.content
                 ?.sectionListRenderer
-                ?.contents!!
+                ?.contents
+                .orEmpty()
                 .mapNotNull(MoodAndGenres.Companion::fromSectionListRendererContent)
         }
 
@@ -2003,64 +1964,48 @@ object YouTube {
     ): Result<BrowseResult> =
         runCatching {
             val response = innerTube.browse(WEB_REMIX, browseId = browseId, params = params).body<BrowseResponse>()
-            BrowseResult(
-                title =
-                    response.header
-                        ?.musicHeaderRenderer
-                        ?.title
-                        ?.runs
-                        ?.firstOrNull()
-                        ?.text,
-                items =
-                    response.contents
-                        ?.singleColumnBrowseResultsRenderer
-                        ?.tabs
-                        ?.firstOrNull()
-                        ?.tabRenderer
-                        ?.content
-                        ?.sectionListRenderer
-                        ?.contents
-                        ?.mapNotNull { content ->
-                            when {
-                                content.gridRenderer != null -> {
-                                    BrowseResult.Item(
-                                        title =
-                                            content.gridRenderer.header
-                                                ?.gridHeaderRenderer
-                                                ?.title
-                                                ?.runs
-                                                ?.firstOrNull()
-                                                ?.text,
-                                        items =
-                                            content.gridRenderer.items
-                                                .mapNotNull(GridRenderer.Item::musicTwoRowItemRenderer)
-                                                .mapNotNull(RelatedPage.Companion::fromMusicTwoRowItemRenderer),
-                                    )
-                                }
-
-                                content.musicCarouselShelfRenderer != null -> {
-                                    BrowseResult.Item(
-                                        title =
-                                            content.musicCarouselShelfRenderer.header
-                                                ?.musicCarouselShelfBasicHeaderRenderer
-                                                ?.title
-                                                ?.runs
-                                                ?.firstOrNull()
-                                                ?.text,
-                                        items =
-                                            content.musicCarouselShelfRenderer.contents
-                                                .mapNotNull(MusicCarouselShelfRenderer.Content::musicTwoRowItemRenderer)
-                                                .mapNotNull(RelatedPage.Companion::fromMusicTwoRowItemRenderer),
-                                    )
-                                }
-
-                                else -> {
-                                    null
-                                }
-                            }
-                        }.orEmpty(),
-            )
+            BrowseResult.fromBrowseResponse(response)
         }
+
+    internal fun parseLibraryResponse(
+        response: BrowseResponse,
+        tabIndex: Int = 0,
+    ): LibraryPage {
+        val tabs = response.contents?.singleColumnBrowseResultsRenderer?.tabs
+        val contents =
+            tabs
+                ?.getOrNull(tabIndex)
+                ?.tabRenderer
+                ?.content
+                ?.sectionListRenderer
+                ?.contents
+                ?.firstOrNull()
+
+        return when {
+            contents?.gridRenderer != null -> {
+                LibraryPage(
+                    items =
+                        contents.gridRenderer.items
+                            .mapNotNull(GridRenderer.Item::musicTwoRowItemRenderer)
+                            .mapNotNull { LibraryPage.fromMusicTwoRowItemRenderer(it) },
+                    continuation = contents.gridRenderer.continuations?.getContinuation(),
+                )
+            }
+
+            else -> {
+                val shelf = contents?.musicShelfRenderer
+                LibraryPage(
+                    items =
+                        shelf
+                            ?.contents
+                            .orEmpty()
+                            .mapNotNull(MusicShelfRenderer.Content::musicResponsiveListItemRenderer)
+                            .mapNotNull { LibraryPage.fromMusicResponsiveListItemRenderer(it) },
+                    continuation = shelf?.continuations?.getContinuation(),
+                )
+            }
+        }
+    }
 
     suspend fun library(
         browseId: String,
@@ -2073,43 +2018,7 @@ object YouTube {
                     browseId = browseId,
                     setLogin = true,
                 ).body<BrowseResponse>()
-
-        val tabs = response.contents?.singleColumnBrowseResultsRenderer?.tabs
-
-        val contents =
-            if (tabs != null && tabs.size >= tabIndex) {
-                tabs[tabIndex]
-                    .tabRenderer.content
-                    ?.sectionListRenderer
-                    ?.contents
-                    ?.firstOrNull()
-            } else {
-                null
-            }
-
-        when {
-            contents?.gridRenderer != null -> {
-                LibraryPage(
-                    items =
-                        contents.gridRenderer.items
-                            .mapNotNull(GridRenderer.Item::musicTwoRowItemRenderer)
-                            .mapNotNull { LibraryPage.fromMusicTwoRowItemRenderer(it) },
-                    continuation = contents.gridRenderer.continuations?.getContinuation(),
-                )
-            }
-
-            else -> { // contents?.musicShelfRenderer != null
-                LibraryPage(
-                    items =
-                        contents
-                            ?.musicShelfRenderer
-                            ?.contents!!
-                            .mapNotNull(MusicShelfRenderer.Content::musicResponsiveListItemRenderer)
-                            .mapNotNull { LibraryPage.fromMusicResponsiveListItemRenderer(it) },
-                    continuation = contents.musicShelfRenderer.continuations?.getContinuation(),
-                )
-            }
-        }
+        parseLibraryResponse(response, tabIndex)
     }
 
     suspend fun libraryContinuation(continuation: String) =
@@ -2135,15 +2044,16 @@ object YouTube {
                     )
                 }
 
-                else -> { // contents?.musicShelfContinuation != null
+                else -> {
+                    val shelf = contents?.musicShelfContinuation
                     LibraryContinuationPage(
                         items =
-                            contents
-                                ?.musicShelfContinuation
-                                ?.contents!!
+                            shelf
+                                ?.contents
+                                .orEmpty()
                                 .mapNotNull(MusicShelfRenderer.Content::musicResponsiveListItemRenderer)
                                 .mapNotNull { LibraryPage.fromMusicResponsiveListItemRenderer(it) },
-                        continuation = contents.musicShelfContinuation.continuations?.getContinuation(),
+                        continuation = shelf?.continuations?.getContinuation(),
                     )
                 }
             }
@@ -2167,7 +2077,8 @@ object YouTube {
                     ?.contents
                     ?.firstOrNull()
                     ?.gridRenderer
-                    ?.items!!
+                    ?.items
+                    .orEmpty()
                     .mapNotNull {
                         it.musicTwoRowItemRenderer?.let { renderer ->
                             LibraryPage.fromMusicTwoRowItemRenderer(renderer)
@@ -2176,7 +2087,9 @@ object YouTube {
 
             items.forEachIndexed { index, item ->
                 if (item is ArtistItem) {
-                    items[index] = artist(item.id).getOrNull()?.artist!!.copy(thumbnail = item.thumbnail)
+                    artist(item.id).getOrNull()?.artist?.let { fetched ->
+                        items[index] = fetched.copy(thumbnail = item.thumbnail)
+                    }
                 }
             }
 
@@ -2317,11 +2230,13 @@ object YouTube {
         playlistId: String,
         image: ByteArray,
     ) = runCatching {
-        val uploadUrl = innerTube.getUploadCustomThumbnailLink(WEB_REMIX, image.size).headers["x-guploader-uploadid"]
+        val uploadUrl =
+            innerTube.getUploadCustomThumbnailLink(WEB_REMIX, image.size).headers["x-guploader-uploadid"]
+                ?: error("Missing thumbnail upload id")
         val blobReq =
             innerTube.uploadCustomThumbnail(
                 WEB_REMIX,
-                uploadUrl!!,
+                uploadUrl,
                 image,
             )
         val blobId = Json.decodeFromString<ImageUploadResponse>(blobReq.bodyAsText()).encryptedBlobId
@@ -2567,18 +2482,19 @@ object YouTube {
                         ?.tabbedRenderer
                         ?.watchNextTabbedResultsRenderer
                         ?.tabs
-                        ?.get(0)
+                        ?.firstOrNull()
                         ?.tabRenderer
                         ?.content
                         ?.musicQueueRenderer
                         ?.content
-                        ?.playlistPanelRenderer!!
+                        ?.playlistPanelRenderer
+                    ?: error("Missing playlistPanelRenderer in next response")
             val title =
                 response.contents.singleColumnMusicWatchNextResultsRenderer
                     ?.tabbedRenderer
                     ?.watchNextTabbedResultsRenderer
                     ?.tabs
-                    ?.get(0)
+                    ?.firstOrNull()
                     ?.tabRenderer
                     ?.content
                     ?.musicQueueRenderer
@@ -2669,25 +2585,29 @@ object YouTube {
     suspend fun transcript(videoId: String): Result<String> =
         runCatching {
             val response = innerTube.getTranscript(WEB_REMIX, videoId).body<GetTranscriptResponse>()
-            response.actions
-                ?.firstOrNull()
-                ?.updateEngagementPanelAction
-                ?.content
-                ?.transcriptRenderer
-                ?.body
-                ?.transcriptBodyRenderer
-                ?.cueGroups
-                ?.joinToString(separator = "\n") { group ->
-                    val time =
-                        group.transcriptCueGroupRenderer.cues[0]
-                            .transcriptCueRenderer.startOffsetMs
+            val cueGroups =
+                response.actions
+                    ?.firstOrNull()
+                    ?.updateEngagementPanelAction
+                    ?.content
+                    ?.transcriptRenderer
+                    ?.body
+                    ?.transcriptBodyRenderer
+                    ?.cueGroups
+                    ?: error("Transcript unavailable")
+            cueGroups
+                .mapNotNull { group ->
+                    val cueRenderer =
+                        group.transcriptCueGroupRenderer.cues
+                            .firstOrNull()
+                            ?.transcriptCueRenderer ?: return@mapNotNull null
+                    val time = cueRenderer.startOffsetMs
                     val text =
-                        group.transcriptCueGroupRenderer.cues[0]
-                            .transcriptCueRenderer.cue.simpleText
+                        cueRenderer.cue.simpleText
                             .trim('♪')
                             .trim(' ')
                     "[%02d:%02d.%03d]$text".format(time / 60000, (time / 1000) % 60, time % 1000)
-                }!!
+                }.joinToString(separator = "\n")
         }
 
     suspend fun visitorData(): Result<String> =
@@ -2709,11 +2629,15 @@ object YouTube {
             innerTube
                 .accountMenu(WEB_REMIX)
                 .body<AccountMenuResponse>()
-                .actions[0]
-                .openPopupAction.popup.multiPageMenuRenderer
-                .header
+                .actions
+                .firstOrNull()
+                ?.openPopupAction
+                ?.popup
+                ?.multiPageMenuRenderer
+                ?.header
                 ?.activeAccountHeaderRenderer
-                ?.toAccountInfo()!!
+                ?.toAccountInfo()
+                ?: error("Account info unavailable")
         }
 
     suspend fun getMediaInfo(videoId: String): Result<MediaInfo> =

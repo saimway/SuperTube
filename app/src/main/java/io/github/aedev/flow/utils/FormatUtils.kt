@@ -3,7 +3,11 @@ package io.github.aedev.flow.utils
 import android.icu.text.CompactDecimalFormat
 import android.icu.text.RelativeDateTimeFormatter
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -143,43 +147,38 @@ fun formatTimeAgo(
     normalizeRelativeTimeText(dateString, locale)?.let { return it }
     if (dateString.contains("前")) return dateString
 
-    val formats =
-        listOf(
-            "yyyy-MM-dd'T'HH:mm:ssXXX",
-            "yyyy-MM-dd'T'HH:mm:ssX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSSX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss",
-            "yyyy-MM-dd",
-        )
-
-    var date: java.util.Date? = null
-    for (format in formats) {
-        try {
-            val sdf = java.text.SimpleDateFormat(format, java.util.Locale.US)
-            sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
-            date = sdf.parse(dateString)
-            if (date != null) break
-        } catch (e: Exception) {
-        }
-    }
-
-    if (date == null) return dateString
+    val timestampMillis = parseDateToEpochMillis(dateString, defaultZone = ZoneOffset.UTC) ?: return dateString
 
     return try {
-        formatYouTubeRelativeTime(date.time, locale = locale)
+        formatYouTubeRelativeTime(timestampMillis, locale = locale)
     } catch (e: Exception) {
         dateString
     }
 }
+
+private val RELATIVE_TIME_REGEX =
+    Regex(
+        """(\d+)\s*(mo|sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|week|weeks|month|months|year|years|[smhdwy])\b""",
+    )
+
+private val ISO_OFFSET_FORMATTERS =
+    listOf(
+        DateTimeFormatter.ISO_OFFSET_DATE_TIME,
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSX", Locale.US),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssX", Locale.US),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXX", Locale.US),
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXX", Locale.US),
+    )
+
+private val PREMIERE_DISPLAY_FORMAT = DateTimeFormatter.ofPattern("M/d/yy, h:mm a", Locale.US)
+private val PREMIERE_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
 
 private fun normalizeRelativeTimeText(
     value: String,
     locale: Locale,
 ): String? {
     val text = value.trim()
-    val lower = text.lowercase(java.util.Locale.US)
+    val lower = text.lowercase(Locale.US)
     if (!lower.contains("ago") && !lower.contains("just now")) return null
     val prefix =
         when {
@@ -196,10 +195,7 @@ private fun normalizeRelativeTimeText(
         return if (prefix != null) "$prefix $relative" else relative
     }
 
-    val match =
-        Regex(
-            """(\d+)\s*(mo|sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|week|weeks|month|months|year|years|[smhdwy])\b""",
-        ).find(lower) ?: return text
+    val match = RELATIVE_TIME_REGEX.find(lower) ?: return text
     val count = match.groupValues[1].toLongOrNull() ?: return text
     val unit =
         when (match.groupValues[2]) {
@@ -243,44 +239,57 @@ fun formatLikeCount(count: Int): String =
  */
 fun formatPremiereDate(dateString: String): String? {
     if (dateString.isBlank()) return null
-    return parsePremiereDate(dateString)?.time?.let(::formatPremiereDate)
+    return parsePremiereTimestamp(dateString)?.let(::formatPremiereDate)
 }
 
-fun formatPremiereDate(timestampMs: Long): String {
-    val out = java.text.SimpleDateFormat("M/d/yy, h:mm a", java.util.Locale.US)
-    out.timeZone = java.util.TimeZone.getDefault()
-    return out.format(java.util.Date(timestampMs))
-}
+fun formatPremiereDate(timestampMs: Long): String =
+    Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault()).format(PREMIERE_DISPLAY_FORMAT)
 
 /** The form [formatPremiereDate] reads back, in the device's zone. */
 fun premiereDateText(epochMs: Long): String = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(PREMIERE_DATE_FORMAT)
 
-private val PREMIERE_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+fun parsePremiereTimestamp(dateString: String): Long? = parseDateToEpochMillis(dateString, defaultZone = ZoneId.systemDefault())
 
-fun parsePremiereTimestamp(dateString: String): Long? = parsePremiereDate(dateString)?.time
+private fun parseDateToEpochMillis(
+    dateString: String,
+    defaultZone: ZoneId,
+): Long? {
+    val trimmed = dateString.trim()
+    if (trimmed.isEmpty()) return null
 
-private fun parsePremiereDate(dateString: String): java.util.Date? {
-    if (dateString.isBlank()) return null
-    val formats =
-        listOf(
-            "yyyy-MM-dd HH:mm",
-            "yyyy-MM-dd'T'HH:mm:ssXXX",
-            "yyyy-MM-dd'T'HH:mm:ssX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSSX",
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss",
-            "yyyy-MM-dd",
-        )
-    var date: java.util.Date? = null
-    for (fmt in formats) {
+    for (formatter in ISO_OFFSET_FORMATTERS) {
         try {
-            val sdf = java.text.SimpleDateFormat(fmt, java.util.Locale.US)
-            sdf.timeZone = java.util.TimeZone.getDefault()
-            date = sdf.parse(dateString)
-            if (date != null) break
+            return OffsetDateTime.parse(trimmed, formatter).toInstant().toEpochMilli()
         } catch (_: Exception) {
         }
     }
-    return date
+
+    try {
+        return LocalDateTime
+            .parse(trimmed, PREMIERE_DATE_FORMAT)
+            .atZone(defaultZone)
+            .toInstant()
+            .toEpochMilli()
+    } catch (_: Exception) {
+    }
+
+    try {
+        return LocalDateTime
+            .parse(trimmed, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+            .atZone(defaultZone)
+            .toInstant()
+            .toEpochMilli()
+    } catch (_: Exception) {
+    }
+
+    try {
+        return LocalDate
+            .parse(trimmed, DateTimeFormatter.ISO_LOCAL_DATE)
+            .atStartOfDay(defaultZone)
+            .toInstant()
+            .toEpochMilli()
+    } catch (_: Exception) {
+    }
+
+    return null
 }

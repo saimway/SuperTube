@@ -166,9 +166,11 @@ suspend fun listen(): Listening? {
     return Listening(server, addresses.map { LanEndpoint(it, port) })
 }
 
+private val lanDialHttpClient: OkHttpClient by lazy { OkHttpClient() }
+
 /** Dials the addresses a code lists, in order, each for a few seconds. */
 internal suspend fun dial(addresses: List<LanEndpoint>): LanPipe? {
-    val client = WsClient(OkHttpClient(), MAX_LAN_FRAME)
+    val client = WsClient(lanDialHttpClient, MAX_LAN_FRAME)
     for (address in addresses.filter { LocalNetworkAddress.isLocal(it.a) }) {
         val host = LocalNetworkAddress.urlHost(address.a)
         withTimeoutOrNull(CONNECT_TIMEOUT_MS) { runCatching { client.connect("ws://$host:${address.p}$PAIR_PATH") }.getOrNull() }

@@ -22,7 +22,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +41,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.ui.PlayerView
@@ -98,15 +98,15 @@ internal fun ShortsReelPage(
     val playerPool = remember { ShortsPlayerPool.getInstance() }
     val video = remember(short) { short.toVideo() }
 
-    val isLiked by remember(short.id) { viewModel.isVideoLikedState(short.id) }.collectAsState()
-    val isSubscribed by remember(short.channelId) { viewModel.isChannelSubscribedState(short.channelId) }.collectAsState()
+    val isLiked by remember(short.id) { viewModel.isVideoLikedState(short.id) }.collectAsStateWithLifecycle()
+    val isSubscribed by remember(short.channelId) { viewModel.isChannelSubscribedState(short.channelId) }.collectAsStateWithLifecycle()
     val bell = sharedSubscriptionBellViewModel()
-    val notifyingChannelIds by bell.notifyingChannelIds.collectAsState()
-    val isSaved by remember(short.id) { viewModel.isShortSavedState(short.id) }.collectAsState()
+    val notifyingChannelIds by bell.notifyingChannelIds.collectAsStateWithLifecycle()
+    val isSaved by remember(short.id) { viewModel.isShortSavedState(short.id) }.collectAsStateWithLifecycle()
 
     // In Picture-in-Picture the window is a thumbnail: every overlay drawn at its authored size
     // would bury the reel it is meant to annotate, so the page renders the video and nothing else.
-    val isInPip by GlobalPlayerState.isInPipMode.collectAsState()
+    val isInPip by GlobalPlayerState.isInPipMode.collectAsStateWithLifecycle()
     val controlsVisible = !isInPip && (!style.controlsOnDemand || sessionState.showOnDemandControls)
     val sheetOpen = screenSheetOpen
     val chromeAlpha =

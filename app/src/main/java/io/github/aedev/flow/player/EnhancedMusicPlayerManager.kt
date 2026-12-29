@@ -375,9 +375,10 @@ object EnhancedMusicPlayerManager {
                     }
                 }
             } catch (e: ExecutionException) {
-                e.printStackTrace()
+                Log.w("EnhancedMusicPlayer", "MediaController connection failed", e)
             } catch (e: InterruptedException) {
-                e.printStackTrace()
+                Thread.currentThread().interrupt()
+                Log.w("EnhancedMusicPlayer", "MediaController connection interrupted", e)
             }
         }, MoreExecutors.directExecutor())
         return true

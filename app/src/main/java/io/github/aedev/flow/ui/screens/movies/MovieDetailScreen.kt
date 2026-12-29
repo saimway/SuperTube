@@ -26,10 +26,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -51,7 +54,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,8 +65,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import io.github.aedev.flow.R
 import io.github.aedev.flow.data.movie.CastMember
+import io.github.aedev.flow.data.movie.MediaType
 import io.github.aedev.flow.data.movie.MovieDetail
+import io.github.aedev.flow.data.movie.MoviePlaybackManager
 import io.github.aedev.flow.data.movie.MovieServer
+import io.github.aedev.flow.data.movie.SavedMediaItem
 import io.github.aedev.flow.ui.components.layout.LocalFlowBottomInsets
 import io.github.aedev.flow.ui.screens.movies.components.MovieCard
 
@@ -83,11 +91,14 @@ fun MovieDetailScreen(
     }
 
     LaunchedEffect(movieId) {
-        val workingServer = io.github.aedev.flow.data.movie.MoviePlaybackManager.getSavedServer(movieId)
+        val workingServer = MoviePlaybackManager.getSavedServer(movieId)
         viewModel.selectServer(workingServer)
     }
 
     val detailState by viewModel.detailState.collectAsStateWithLifecycle()
+    val watchlistMovies by MoviePlaybackManager.watchlistMoviesFlow.collectAsStateWithLifecycle()
+    val isInWatchlist = remember(watchlistMovies, movieId) { watchlistMovies.any { it.mediaId == movieId } }
+    val haptic = LocalHapticFeedback.current
     val bottomInsets = LocalFlowBottomInsets.current
 
     Scaffold(
@@ -110,17 +121,20 @@ fun MovieDetailScreen(
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-                ),
+                colors =
+                    TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                    ),
             )
         },
     ) { innerPadding ->
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
         ) {
+            val movie = detailState.detail
             when {
                 detailState.isLoading -> {
                     Box(
@@ -133,9 +147,10 @@ fun MovieDetailScreen(
 
                 detailState.error != null -> {
                     Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -151,13 +166,27 @@ fun MovieDetailScreen(
                     }
                 }
 
-                detailState.detail != null -> {
-                    val movie = detailState.detail!!
+                movie != null -> {
                     MovieDetailContent(
                         movie = movie,
                         selectedServer = detailState.selectedServer,
+                        isInWatchlist = isInWatchlist,
                         onServerSelected = viewModel::selectServer,
                         onPlayClick = { onPlay(movie.id, detailState.selectedServer.id) },
+                        onToggleWatchlist = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            MoviePlaybackManager.toggleWatchlist(
+                                SavedMediaItem(
+                                    mediaId = movie.id,
+                                    mediaType = MediaType.MOVIE,
+                                    title = movie.title,
+                                    posterUrl = movie.posterUrl,
+                                    backdropUrl = movie.backdropUrl,
+                                    releaseYear = movie.releaseYear,
+                                    voteAverage = movie.voteAverage,
+                                ),
+                            )
+                        },
                         onMovieClick = onMovieClick,
                         bottomPadding = bottomInsets.contentBottom + 24.dp,
                     )
@@ -171,21 +200,25 @@ fun MovieDetailScreen(
 private fun MovieDetailContent(
     movie: MovieDetail,
     selectedServer: MovieServer,
+    isInWatchlist: Boolean,
     onServerSelected: (MovieServer) -> Unit,
     onPlayClick: () -> Unit,
+    onToggleWatchlist: () -> Unit,
     onMovieClick: (Long) -> Unit,
     bottomPadding: androidx.compose.ui.unit.Dp,
 ) {
     val surfaceColor = MaterialTheme.colorScheme.surface
-    val scrimBrush = remember(surfaceColor) {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.Transparent,
-                surfaceColor.copy(alpha = 0.5f),
-                surfaceColor,
-            ),
-        )
-    }
+    val scrimBrush =
+        remember(surfaceColor) {
+            Brush.verticalGradient(
+                colors =
+                    listOf(
+                        Color.Transparent,
+                        surfaceColor.copy(alpha = 0.5f),
+                        surfaceColor,
+                    ),
+            )
+        }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -194,9 +227,10 @@ private fun MovieDetailContent(
         // Backdrop Image with scrim
         item(key = "backdrop") {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f),
             ) {
                 val imageUrl = movie.backdropUrl ?: movie.posterUrl
                 if (imageUrl != null) {
@@ -208,17 +242,19 @@ private fun MovieDetailContent(
                     )
                 } else {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     )
                 }
 
                 // Clean scrim for text legibility
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(scrimBrush),
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(scrimBrush),
                 )
             }
         }
@@ -226,9 +262,10 @@ private fun MovieDetailContent(
         // Title and Metadata Info
         item(key = "info") {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
             ) {
                 Text(
                     text = movie.title,
@@ -299,9 +336,10 @@ private fun MovieDetailContent(
                 if (movie.genres.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         movie.genres.forEach { genre ->
@@ -333,9 +371,10 @@ private fun MovieDetailContent(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     MovieServer.SERVERS.forEach { server ->
@@ -349,31 +388,34 @@ private fun MovieDetailContent(
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                             },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            ),
+                            colors =
+                                FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ),
                         )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                val savedRecord = remember(movie.id) { io.github.aedev.flow.data.movie.MoviePlaybackManager.getProgress(movie.id) }
-                val hasResume = savedRecord != null && savedRecord.positionSeconds > 10
+                val savedRecord = remember(movie.id) { MoviePlaybackManager.getProgress(movie.id) }
+                val resumePosition = savedRecord?.takeIf { it.positionSeconds > 10 }?.formattedPosition
 
                 // Big Primary Play Button
                 Button(
                     onClick = onPlayClick,
                     shape = MaterialTheme.shapes.medium,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
@@ -382,8 +424,12 @@ private fun MovieDetailContent(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (hasResume) "Resume from ${savedRecord!!.formattedPosition} (${selectedServer.name})"
-                               else stringResource(R.string.movie_hero_play) + " (${selectedServer.name})",
+                        text =
+                            if (resumePosition != null) {
+                                stringResource(R.string.movie_resume_from_server, resumePosition, selectedServer.name)
+                            } else {
+                                "${stringResource(R.string.movie_hero_play)} (${selectedServer.name})"
+                            },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -391,19 +437,58 @@ private fun MovieDetailContent(
                     )
                 }
 
-                if (hasResume) {
+                if (resumePosition != null) {
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = {
-                            io.github.aedev.flow.data.movie.MoviePlaybackManager.clearProgress(movie.id)
+                            MoviePlaybackManager.clearProgress(movie.id)
                             onPlayClick()
                         },
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "Play from beginning",
+                            text = stringResource(R.string.movie_play_from_beginning),
                             style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                if (isInWatchlist) {
+                    FilledTonalButton(
+                        onClick = onToggleWatchlist,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bookmark,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.movie_in_my_list),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onToggleWatchlist,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BookmarkBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.movie_add_to_list),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -501,16 +586,18 @@ private fun CastItem(
                 model = actor.profileUrl,
                 contentDescription = actor.name,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape),
+                modifier =
+                    Modifier
+                        .size(64.dp)
+                        .clip(CircleShape),
             )
         } else {
             Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                modifier =
+                    Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

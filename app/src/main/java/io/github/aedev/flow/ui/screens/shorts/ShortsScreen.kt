@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aedev.flow.R
 import io.github.aedev.flow.data.local.PlayerPreferences
 import io.github.aedev.flow.data.model.toVideo
@@ -81,14 +81,14 @@ fun ShortsScreen(
     val context = LocalContext.current
     val playerPreferences = remember(context) { PlayerPreferences(context) }
     val reelSettings = rememberShortsReelSettings(playerPreferences)
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val shareVideo = rememberVideoShareAction()
 
-    val isInPip by GlobalPlayerState.isInPipMode.collectAsState()
+    val isInPip by GlobalPlayerState.isInPipMode.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    val snackbarMessage by viewModel.snackbarMessage.collectAsState()
+    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { message ->
             snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
@@ -103,7 +103,7 @@ fun ShortsScreen(
     // three pooled players on every entry to the screen.
     val shortsQualityPair by remember(playerPreferences) {
         playerPreferences.shortsQualityWifi.combine(playerPreferences.shortsQualityCellular, ::Pair)
-    }.collectAsState(initial = null)
+    }.collectAsStateWithLifecycle(initialValue = null)
     val shortsTargetHeight by remember(isWifi, shortsQualityPair) {
         derivedStateOf { shortsQualityPair?.let { (wifi, cellular) -> shortsTargetHeight(isWifi, wifi, cellular) } }
     }
@@ -113,10 +113,10 @@ fun ShortsScreen(
     val settingsSheet = remember { ShortsSettingsSheetState() }
     var commentSortFilter by remember { mutableStateOf(CommentSortFilter.TOP) }
     var commentsTimedOnly by remember { mutableStateOf(false) }
-    val comments by viewModel.commentsState.collectAsState()
-    val isLoadingComments by viewModel.isLoadingComments.collectAsState()
-    val commentSortOptions by viewModel.commentSortOptions.collectAsState()
-    val commentTotalText by viewModel.commentTotalText.collectAsState()
+    val comments by viewModel.commentsState.collectAsStateWithLifecycle()
+    val isLoadingComments by viewModel.isLoadingComments.collectAsStateWithLifecycle()
+    val commentSortOptions by viewModel.commentSortOptions.collectAsStateWithLifecycle()
+    val commentTotalText by viewModel.commentTotalText.collectAsStateWithLifecycle()
     val visibleComments =
         remember(comments, commentSortFilter, commentsTimedOnly) {
             applyVideoCommentFilters(comments, commentSortFilter, commentsTimedOnly)

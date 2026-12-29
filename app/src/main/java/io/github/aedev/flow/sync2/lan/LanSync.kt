@@ -294,9 +294,11 @@ class LanSync
             }
         }
 
+        private val dialHttpClient: OkHttpClient by lazy { OkHttpClient() }
+
         private suspend fun connect(address: String): SyncConnection? =
             withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
-                runCatching { WsClient(OkHttpClient(), MAX_LAN_FRAME).connect("ws://$address$SESSION_PATH") }.getOrNull()
+                runCatching { WsClient(dialHttpClient, MAX_LAN_FRAME).connect("ws://$address$SESSION_PATH") }.getOrNull()
             }
 
         /** A member that dialed this one is remembered where its hello says it listens. */

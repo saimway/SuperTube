@@ -1273,8 +1273,16 @@
     <string name="movie_clear_history_title">Clear watch history?</string>
     <string name="movie_clear_history_message">This will remove all items from your recently watched history. This cannot be undone.</string>
     <string name="movie_remove_from_history">Remove from history</string>
+    <string name="movie_shelf_my_list">My List</string>
+    <string name="movie_add_to_list">My List</string>
+    <string name="movie_in_my_list">In My List</string>
+    <string name="movie_remove_from_list">Remove from My List</string>
+    <string name="movie_clear_list_title">Clear My List?</string>
+    <string name="movie_clear_list_message">This will remove all saved titles from your list. This cannot be undone.</string>
     <string name="movie_resume">Resume</string>
     <string name="movie_resumed_from">Resumed from %1$s</string>
+    <string name="movie_resume_from_server">Resume from %1$s (%2$s)</string>
+    <string name="movie_play_from_beginning">Play from beginning</string>
     <string name="movie_restart">Restart</string>
     <string name="tv_shelf_trending">Trending Shows</string>
     <string name="tv_shelf_popular">Popular TV Shows</string>

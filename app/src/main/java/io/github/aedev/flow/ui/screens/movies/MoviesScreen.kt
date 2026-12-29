@@ -52,11 +52,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aedev.flow.R
+import io.github.aedev.flow.data.movie.MediaType
 import io.github.aedev.flow.data.movie.MovieGenre
 import io.github.aedev.flow.data.movie.MoviePlaybackManager
 import io.github.aedev.flow.ui.components.layout.LocalFlowBottomInsets
 import io.github.aedev.flow.ui.components.layout.topbar.FlowGlobalActionsMode
 import io.github.aedev.flow.ui.components.layout.topbar.FlowTopBar
+import io.github.aedev.flow.ui.components.shared.FlowPullToRefreshBox
 import io.github.aedev.flow.ui.screens.movies.components.MovieCard
 import io.github.aedev.flow.ui.screens.movies.components.MovieCardSkeleton
 import io.github.aedev.flow.ui.screens.movies.components.MovieHeroSection
@@ -65,6 +67,7 @@ import io.github.aedev.flow.ui.screens.movies.components.RecentlyWatchedShelfRow
 import io.github.aedev.flow.ui.screens.movies.components.TvCard
 import io.github.aedev.flow.ui.screens.movies.components.TvHeroSection
 import io.github.aedev.flow.ui.screens.movies.components.TvShelfRow
+import io.github.aedev.flow.ui.screens.movies.components.WatchlistShelfRow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 
@@ -82,6 +85,8 @@ fun MoviesScreen(
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     val recentMovies by MoviePlaybackManager.recentMoviesFlow.collectAsStateWithLifecycle()
     val recentTv by MoviePlaybackManager.recentTvFlow.collectAsStateWithLifecycle()
+    val watchlistMovies by MoviePlaybackManager.watchlistMoviesFlow.collectAsStateWithLifecycle()
+    val watchlistTv by MoviePlaybackManager.watchlistTvFlow.collectAsStateWithLifecycle()
 
     // Strict lazy loading: fetch ONLY when this screen enters composition,
     // and immediately abort all active network calls when user leaves the Movies tab.
@@ -119,15 +124,17 @@ fun MoviesScreen(
         },
     ) { innerPadding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
         ) {
             // Segmented Tab Control: Movies vs TV Shows
             SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
             ) {
                 SegmentedButton(
                     selected = selectedTabIndex == 0,
@@ -177,12 +184,13 @@ fun MoviesScreen(
                                     } else {
                                         LazyVerticalGrid(
                                             columns = GridCells.Adaptive(minSize = 120.dp),
-                                            contentPadding = PaddingValues(
-                                                start = 16.dp,
-                                                end = 16.dp,
-                                                top = 8.dp,
-                                                bottom = bottomInsets.contentBottom + 16.dp,
-                                            ),
+                                            contentPadding =
+                                                PaddingValues(
+                                                    start = 16.dp,
+                                                    end = 16.dp,
+                                                    top = 8.dp,
+                                                    bottom = bottomInsets.contentBottom + 16.dp,
+                                                ),
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             verticalArrangement = Arrangement.spacedBy(16.dp),
                                             modifier = Modifier.fillMaxSize(),
@@ -207,53 +215,73 @@ fun MoviesScreen(
                                             val total = layoutInfo.totalItemsCount
                                             val last = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                                             total > 0 && last >= total - 2
-                                        }
-                                            .distinctUntilChanged()
+                                        }.distinctUntilChanged()
                                             .filter { it }
                                             .collect {
                                                 currentViewModel.loadNextShelfBatch()
                                             }
                                     }
 
-                                    LazyColumn(
-                                        state = listState,
-                                        contentPadding = PaddingValues(
-                                            bottom = bottomInsets.contentBottom + 16.dp,
-                                        ),
+                                    FlowPullToRefreshBox(
+                                        isRefreshing = false,
+                                        onRefresh = { viewModel.loadMoviesIfNeeded(forceRefresh = true) },
                                         modifier = Modifier.fillMaxSize(),
                                     ) {
-                                        if (state.heroMovie != null) {
-                                            item(key = "movie_hero_section", contentType = "hero") {
-                                                MovieHeroSection(
-                                                    movie = state.heroMovie,
-                                                    onPlayClick = { onPlayMovie(state.heroMovie.id) },
-                                                    onDetailsClick = { onMovieClick(state.heroMovie.id) },
+                                        LazyColumn(
+                                            state = listState,
+                                            contentPadding =
+                                                PaddingValues(
+                                                    bottom = bottomInsets.contentBottom + 16.dp,
+                                                ),
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) {
+                                            if (state.heroMovie != null) {
+                                                item(key = "movie_hero_section", contentType = "hero") {
+                                                    MovieHeroSection(
+                                                        movie = state.heroMovie,
+                                                        onPlayClick = { onPlayMovie(state.heroMovie.id) },
+                                                        onDetailsClick = { onMovieClick(state.heroMovie.id) },
+                                                    )
+                                                }
+                                            }
+
+                                            if (recentMovies.isNotEmpty()) {
+                                                item(key = "recently_watched_movies_shelf", contentType = "shelf_row") {
+                                                    RecentlyWatchedShelfRow(
+                                                        title = stringResource(R.string.movie_shelf_recently_watched),
+                                                        items = recentMovies,
+                                                        onItemClick = { item -> onPlayMovie(item.mediaId) },
+                                                        onDeleteItem = { item -> MoviePlaybackManager.clearProgress(item.mediaId) },
+                                                        onClearAll = { MoviePlaybackManager.clearMovieHistory() },
+                                                    )
+                                                }
+                                            }
+
+                                            if (watchlistMovies.isNotEmpty()) {
+                                                item(key = "watchlist_movies_shelf", contentType = "shelf_row") {
+                                                    WatchlistShelfRow(
+                                                        title = stringResource(R.string.movie_shelf_my_list),
+                                                        items = watchlistMovies,
+                                                        onItemClick = { item -> onMovieClick(item.mediaId) },
+                                                        onRemoveItem = { item ->
+                                                            MoviePlaybackManager.removeFromWatchlist(item.mediaId, MediaType.MOVIE)
+                                                        },
+                                                        onClearAll = { MoviePlaybackManager.clearMovieWatchlist() },
+                                                    )
+                                                }
+                                            }
+
+                                            items(
+                                                items = state.shelves,
+                                                key = { shelf -> shelf.category.id },
+                                                contentType = { "shelf_row" },
+                                            ) { shelf ->
+                                                MovieShelfRow(
+                                                    shelf = shelf,
+                                                    onMovieClick = onMovieClick,
+                                                    onLoadMore = { viewModel.loadMoreForShelf(shelf.category) },
                                                 )
                                             }
-                                        }
-
-                                        if (recentMovies.isNotEmpty()) {
-                                            item(key = "recently_watched_movies_shelf", contentType = "shelf_row") {
-                                                RecentlyWatchedShelfRow(
-                                                    title = stringResource(R.string.movie_shelf_recently_watched),
-                                                    items = recentMovies,
-                                                    onItemClick = { item -> onPlayMovie(item.mediaId) },
-                                                    onDeleteItem = { item -> MoviePlaybackManager.clearProgress(item.mediaId) },
-                                                    onClearAll = { MoviePlaybackManager.clearMovieHistory() },
-                                                )
-                                            }
-                                        }
-
-                                        items(
-                                            items = state.shelves,
-                                            key = { shelf -> shelf.category.id },
-                                            contentType = { "shelf_row" },
-                                        ) { shelf ->
-                                            MovieShelfRow(
-                                                shelf = shelf,
-                                                onMovieClick = onMovieClick,
-                                                onLoadMore = { viewModel.loadMoreForShelf(shelf.category) },
-                                            )
                                         }
                                     }
                                 }
@@ -293,12 +321,13 @@ fun MoviesScreen(
                                     } else {
                                         LazyVerticalGrid(
                                             columns = GridCells.Adaptive(minSize = 120.dp),
-                                            contentPadding = PaddingValues(
-                                                start = 16.dp,
-                                                end = 16.dp,
-                                                top = 8.dp,
-                                                bottom = bottomInsets.contentBottom + 16.dp,
-                                            ),
+                                            contentPadding =
+                                                PaddingValues(
+                                                    start = 16.dp,
+                                                    end = 16.dp,
+                                                    top = 8.dp,
+                                                    bottom = bottomInsets.contentBottom + 16.dp,
+                                                ),
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             verticalArrangement = Arrangement.spacedBy(16.dp),
                                             modifier = Modifier.fillMaxSize(),
@@ -323,53 +352,81 @@ fun MoviesScreen(
                                             val total = layoutInfo.totalItemsCount
                                             val last = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                                             total > 0 && last >= total - 2
-                                        }
-                                            .distinctUntilChanged()
+                                        }.distinctUntilChanged()
                                             .filter { it }
                                             .collect {
                                                 currentViewModel.loadNextTvShelfBatch()
                                             }
                                     }
 
-                                    LazyColumn(
-                                        state = listState,
-                                        contentPadding = PaddingValues(
-                                            bottom = bottomInsets.contentBottom + 16.dp,
-                                        ),
+                                    FlowPullToRefreshBox(
+                                        isRefreshing = false,
+                                        onRefresh = { viewModel.loadTvShowsIfNeeded(forceRefresh = true) },
                                         modifier = Modifier.fillMaxSize(),
                                     ) {
-                                        if (state.heroShow != null) {
-                                            item(key = "tv_hero_section", contentType = "hero") {
-                                                TvHeroSection(
-                                                    show = state.heroShow,
-                                                    onWatchClick = { onTvClick(state.heroShow.id) },
-                                                    onDetailsClick = { onTvClick(state.heroShow.id) },
+                                        LazyColumn(
+                                            state = listState,
+                                            contentPadding =
+                                                PaddingValues(
+                                                    bottom = bottomInsets.contentBottom + 16.dp,
+                                                ),
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) {
+                                            if (state.heroShow != null) {
+                                                item(key = "tv_hero_section", contentType = "hero") {
+                                                    TvHeroSection(
+                                                        show = state.heroShow,
+                                                        onWatchClick = { onTvClick(state.heroShow.id) },
+                                                        onDetailsClick = { onTvClick(state.heroShow.id) },
+                                                    )
+                                                }
+                                            }
+
+                                            if (recentTv.isNotEmpty()) {
+                                                item(key = "recently_watched_tv_shelf", contentType = "tv_shelf_row") {
+                                                    RecentlyWatchedShelfRow(
+                                                        title = stringResource(R.string.tv_shelf_recently_watched),
+                                                        items = recentTv,
+                                                        onItemClick = { item ->
+                                                            onPlayTv(item.mediaId, item.seasonNumber, item.episodeNumber)
+                                                        },
+                                                        onDeleteItem = { item ->
+                                                            MoviePlaybackManager.clearTvProgress(
+                                                                item.mediaId,
+                                                                item.seasonNumber,
+                                                                item.episodeNumber,
+                                                            )
+                                                        },
+                                                        onClearAll = { MoviePlaybackManager.clearTvHistory() },
+                                                    )
+                                                }
+                                            }
+
+                                            if (watchlistTv.isNotEmpty()) {
+                                                item(key = "watchlist_tv_shelf", contentType = "tv_shelf_row") {
+                                                    WatchlistShelfRow(
+                                                        title = stringResource(R.string.movie_shelf_my_list),
+                                                        items = watchlistTv,
+                                                        onItemClick = { item -> onTvClick(item.mediaId) },
+                                                        onRemoveItem = { item ->
+                                                            MoviePlaybackManager.removeFromWatchlist(item.mediaId, MediaType.TV)
+                                                        },
+                                                        onClearAll = { MoviePlaybackManager.clearTvWatchlist() },
+                                                    )
+                                                }
+                                            }
+
+                                            items(
+                                                items = state.shelves,
+                                                key = { shelf -> shelf.category.id },
+                                                contentType = { "tv_shelf_row" },
+                                            ) { shelf ->
+                                                TvShelfRow(
+                                                    shelf = shelf,
+                                                    onTvClick = onTvClick,
+                                                    onLoadMore = { viewModel.loadMoreForTvShelf(shelf.category) },
                                                 )
                                             }
-                                        }
-
-                                        if (recentTv.isNotEmpty()) {
-                                            item(key = "recently_watched_tv_shelf", contentType = "tv_shelf_row") {
-                                                RecentlyWatchedShelfRow(
-                                                    title = stringResource(R.string.tv_shelf_recently_watched),
-                                                    items = recentTv,
-                                                    onItemClick = { item -> onPlayTv(item.mediaId, item.seasonNumber, item.episodeNumber) },
-                                                    onDeleteItem = { item -> MoviePlaybackManager.clearTvProgress(item.mediaId, item.seasonNumber, item.episodeNumber) },
-                                                    onClearAll = { MoviePlaybackManager.clearTvHistory() },
-                                                )
-                                            }
-                                        }
-
-                                        items(
-                                            items = state.shelves,
-                                            key = { shelf -> shelf.category.id },
-                                            contentType = { "tv_shelf_row" },
-                                        ) { shelf ->
-                                            TvShelfRow(
-                                                shelf = shelf,
-                                                onTvClick = onTvClick,
-                                                onLoadMore = { viewModel.loadMoreForTvShelf(shelf.category) },
-                                            )
                                         }
                                     }
                                 }
@@ -392,10 +449,11 @@ private fun GenreChipsBar(
     val scrollState = rememberScrollState()
 
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .horizontalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         genres.forEach { genre ->
@@ -415,11 +473,12 @@ private fun GenreChipsBar(
                         style = MaterialTheme.typography.labelMedium,
                     )
                 },
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ),
+                colors =
+                    FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
             )
         }
     }
@@ -428,15 +487,17 @@ private fun GenreChipsBar(
 @Composable
 private fun MoviesLoadingView() {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = 16.dp),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .padding(top = 16.dp),
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(220.dp)
-                .padding(horizontal = 16.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .padding(horizontal = 16.dp),
         ) {
             MovieCardSkeleton(
                 modifier = Modifier.fillMaxSize(),
@@ -447,9 +508,10 @@ private fun MoviesLoadingView() {
         Spacer(modifier = Modifier.height(24.dp))
 
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             repeat(3) {
@@ -460,9 +522,10 @@ private fun MoviesLoadingView() {
         Spacer(modifier = Modifier.height(24.dp))
 
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             repeat(3) {
@@ -478,9 +541,10 @@ private fun MoviesErrorView(
     onRetry: () -> Unit,
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

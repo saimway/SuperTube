@@ -1,5 +1,6 @@
 package io.github.aedev.flow.data.newmusic
 
+import android.util.Log
 import io.github.aedev.flow.data.music.model.ArtistDetails
 import io.github.aedev.flow.data.music.model.MusicArtist
 import io.github.aedev.flow.data.music.model.MusicCharts
@@ -25,6 +26,7 @@ import io.github.aedev.flow.innertube.pages.ExplorePage
 import io.github.aedev.flow.innertube.pages.MoodAndGenres
 import io.github.aedev.flow.innertube.pages.RelatedShelfType
 import io.github.aedev.flow.innertube.pages.SearchSummaryPage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -436,8 +438,10 @@ object InnertubeMusicService {
                         ).getOrNull()
                 val lyricsEndpoint = nextResult?.lyricsEndpoint ?: return@withContext null
                 YouTube.lyrics(lyricsEndpoint).getOrNull()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.w("InnertubeMusicService", "Failed to fetch lyrics for $videoId", e)
                 null
             }
         }
@@ -454,8 +458,10 @@ object InnertubeMusicService {
             try {
                 val result = YouTube.queue(videoIds, playlistId)
                 result.getOrNull()?.mapNotNull { convertToMusicTrack(it) } ?: emptyList()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.w("InnertubeMusicService", "Failed to fetch music queue", e)
                 emptyList()
             }
         }
@@ -528,8 +534,10 @@ object InnertubeMusicService {
         withContext(Dispatchers.IO) {
             try {
                 YouTube.getMediaInfo(videoId).getOrNull()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.w("InnertubeMusicService", "Failed to fetch media info for $videoId", e)
                 null
             }
         }

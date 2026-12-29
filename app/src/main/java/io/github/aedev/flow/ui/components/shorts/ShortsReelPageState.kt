@@ -3,12 +3,12 @@ package io.github.aedev.flow.ui.components.shorts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.aedev.flow.data.local.PlayerPreferences
 import io.github.aedev.flow.data.local.ShortsPlayerUiMode
 
@@ -72,15 +72,15 @@ internal class ShortsReelAutoAdvanceState {
 
 @Composable
 internal fun rememberShortsReelSettings(playerPreferences: PlayerPreferences): ShortsReelSettings {
-    val playbackMode by playerPreferences.shortsPlaybackMode.collectAsState(initial = SHORTS_PLAYBACK_LOOP)
-    val autoScrollSeconds by playerPreferences.shortsAutoScrollSeconds.collectAsState(initial = 10)
-    val uiMode by playerPreferences.shortsPlayerUiMode.collectAsState(initial = ShortsPlayerUiMode.DEFAULT)
-    val ambientModeEnabled by playerPreferences.videoAmbientModeEnabled.collectAsState(initial = false)
-    val playbackSpeed by playerPreferences.shortsPlaybackSpeed.collectAsState(initial = 1f)
-    val groupedQualitySelectorEnabled by playerPreferences.groupedQualitySelectorEnabled.collectAsState(initial = false)
-    val customSpeedsEnabled by playerPreferences.customSpeedsEnabled.collectAsState(initial = false)
-    val customSpeedPresetsRaw by playerPreferences.customSpeedPresets.collectAsState(initial = "")
-    val speedSliderEnabled by playerPreferences.speedSliderEnabled.collectAsState(initial = false)
+    val playbackMode by playerPreferences.shortsPlaybackMode.collectAsStateWithLifecycle(initialValue = SHORTS_PLAYBACK_LOOP)
+    val autoScrollSeconds by playerPreferences.shortsAutoScrollSeconds.collectAsStateWithLifecycle(initialValue = 10)
+    val uiMode by playerPreferences.shortsPlayerUiMode.collectAsStateWithLifecycle(initialValue = ShortsPlayerUiMode.DEFAULT)
+    val ambientModeEnabled by playerPreferences.videoAmbientModeEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val playbackSpeed by playerPreferences.shortsPlaybackSpeed.collectAsStateWithLifecycle(initialValue = 1f)
+    val groupedQualitySelectorEnabled by playerPreferences.groupedQualitySelectorEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val customSpeedsEnabled by playerPreferences.customSpeedsEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val customSpeedPresetsRaw by playerPreferences.customSpeedPresets.collectAsStateWithLifecycle(initialValue = "")
+    val speedSliderEnabled by playerPreferences.speedSliderEnabled.collectAsStateWithLifecycle(initialValue = false)
 
     return ShortsReelSettings(
         playbackMode = playbackMode,

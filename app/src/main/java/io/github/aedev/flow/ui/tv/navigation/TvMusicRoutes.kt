@@ -140,6 +140,12 @@ internal fun NavGraphBuilder.tvMusicRoutes(
                 onAlbumClick = { navController.navigate(TvRoutes.musicCollection(it)) },
                 onArtistClick = { navController.navigate(TvRoutes.musicArtist(it)) },
                 onPlaylistClick = { navController.navigate(TvRoutes.musicCollection(it)) },
+                onPlayAll = { songs ->
+                    val tracks = songs.map(::convertSongToMusicTrack)
+                    tracks.firstOrNull()?.let { first ->
+                        musicPlayerViewModel.loadAndPlayTrack(first, tracks)
+                    }
+                },
             )
         }
     }

@@ -4,10 +4,10 @@ import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import io.github.aedev.flow.data.model.ShortVideo
@@ -52,7 +52,7 @@ internal fun ShortsReelPlaybackEffects(
     onAttachedPlayerChange: (Player?) -> Unit,
 ) {
     val context = LocalContext.current
-    val ownershipGeneration by playerPool.ownershipGeneration.collectAsState()
+    val ownershipGeneration by playerPool.ownershipGeneration.collectAsStateWithLifecycle()
     val latestSheetOpen by rememberUpdatedState(sheetOpen)
     val currentShort by rememberUpdatedState(short)
 

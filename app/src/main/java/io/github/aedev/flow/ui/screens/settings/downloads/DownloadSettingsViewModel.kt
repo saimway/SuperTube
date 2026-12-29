@@ -103,10 +103,6 @@ class DownloadSettingsViewModel
         val concurrentDownloads = preferences.concurrentDownloads.asState(DEFAULT_CONCURRENT_DOWNLOADS)
         val retagStatus = downloadController.retagStatus.asState(null)
 
-        init {
-            downloadController.scheduleRetagOnce()
-        }
-
         /** Both locations resolved the way a download resolves them, off the main thread. */
         val locations =
             combine(preferences.downloadLocation, preferences.musicDownloadLocation, refreshTick) { video, music, _ ->
@@ -122,6 +118,10 @@ class DownloadSettingsViewModel
         /** Null until the row is tapped. */
         private val _earlierDownloads = MutableStateFlow<EarlierDownloadsSearch?>(null)
         val earlierDownloads: StateFlow<EarlierDownloadsSearch?> = _earlierDownloads.asStateFlow()
+
+        init {
+            downloadController.scheduleRetagOnce()
+        }
 
         fun findEarlierDownloads() {
             if (_earlierDownloads.value == EarlierDownloadsSearch.Running) return

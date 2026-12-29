@@ -6,6 +6,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,12 +31,15 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -60,8 +65,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,8 +79,10 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import io.github.aedev.flow.R
 import io.github.aedev.flow.data.movie.CastMember
+import io.github.aedev.flow.data.movie.MediaType
 import io.github.aedev.flow.data.movie.MoviePlaybackManager
 import io.github.aedev.flow.data.movie.MovieServer
+import io.github.aedev.flow.data.movie.SavedMediaItem
 import io.github.aedev.flow.data.movie.TvEpisodeItem
 import io.github.aedev.flow.data.movie.TvSeasonSummary
 import io.github.aedev.flow.data.movie.TvShowDetail
@@ -98,6 +107,9 @@ fun TvDetailScreen(
     }
 
     val tvDetailState by viewModel.tvDetailState.collectAsStateWithLifecycle()
+    val watchlistTv by MoviePlaybackManager.watchlistTvFlow.collectAsStateWithLifecycle()
+    val isInWatchlist = remember(watchlistTv, tvId) { watchlistTv.any { it.mediaId == tvId } }
+    val haptic = LocalHapticFeedback.current
     val bottomInsets = LocalFlowBottomInsets.current
     var showServerSheet by remember { mutableStateOf(false) }
 
@@ -132,6 +144,7 @@ fun TvDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            val detail = tvDetailState.detail
             when {
                 tvDetailState.isLoading -> {
                     Box(
@@ -162,8 +175,7 @@ fun TvDetailScreen(
                     }
                 }
 
-                tvDetailState.detail != null -> {
-                    val detail = tvDetailState.detail!!
+                detail != null -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
@@ -175,12 +187,27 @@ fun TvDetailScreen(
                             TvDetailHero(
                                 detail = detail,
                                 selectedServer = tvDetailState.selectedServer,
+                                isInWatchlist = isInWatchlist,
                                 onWatchClick = { season, episode ->
                                     onPlayEpisode(
                                         tvId,
                                         season,
                                         episode,
                                         tvDetailState.selectedServer.id,
+                                    )
+                                },
+                                onToggleWatchlist = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    MoviePlaybackManager.toggleWatchlist(
+                                        SavedMediaItem(
+                                            mediaId = detail.id,
+                                            mediaType = MediaType.TV,
+                                            title = detail.name,
+                                            posterUrl = detail.posterUrl,
+                                            backdropUrl = detail.backdropUrl,
+                                            releaseYear = detail.releaseYear,
+                                            voteAverage = detail.voteAverage,
+                                        ),
                                     )
                                 },
                                 onSwitchServerClick = { showServerSheet = true },
@@ -433,11 +460,14 @@ fun TvDetailScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TvDetailHero(
     detail: TvShowDetail,
     selectedServer: MovieServer,
+    isInWatchlist: Boolean,
     onWatchClick: (season: Int, episode: Int) -> Unit,
+    onToggleWatchlist: () -> Unit,
     onSwitchServerClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -560,13 +590,13 @@ private fun TvDetailHero(
             Spacer(modifier = Modifier.height(12.dp))
 
             // Action Buttons
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Determine target episode to play: resume if last watched exists, or season 1 episode 1
                 val lastWatched = MoviePlaybackManager.getLastWatched()
-                val isThisShow = lastWatched?.mediaId == detail.id && lastWatched.mediaType == io.github.aedev.flow.data.movie.MediaType.TV
+                val isThisShow = lastWatched?.mediaId == detail.id && lastWatched.mediaType == MediaType.TV
                 val targetSeason = if (isThisShow) lastWatched.seasonNumber else 1
                 val targetEpisode = if (isThisShow) lastWatched.episodeNumber else 1
 
@@ -595,6 +625,42 @@ private fun TvDetailHero(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
+                }
+
+                if (isInWatchlist) {
+                    FilledTonalButton(
+                        onClick = onToggleWatchlist,
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bookmark,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.movie_in_my_list),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onToggleWatchlist,
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BookmarkBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.movie_add_to_list),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                    }
                 }
 
                 OutlinedButton(

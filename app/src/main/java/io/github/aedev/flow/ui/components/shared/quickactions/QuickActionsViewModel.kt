@@ -84,12 +84,6 @@ class QuickActionsViewModel
         private val _messages = MutableSharedFlow<QuickActionMessage>(extraBufferCapacity = 4)
         val messages: SharedFlow<QuickActionMessage> = _messages.asSharedFlow()
 
-        init {
-            autoDownload.queued
-                .onEach { videoId -> emit(R.string.auto_download_queued, undo = QuickActionUndo.AutoDownload(videoId)) }
-                .launchIn(viewModelScope)
-        }
-
         private val _pendingDownload = MutableStateFlow<VideoDownloadOptions?>(null)
 
         /** The video whose download dialog is open, with its formats already loaded. */
@@ -99,6 +93,12 @@ class QuickActionsViewModel
 
         /** Channels already being observed; each collector lives as long as this ViewModel, so one per channel. */
         private val observedChannelIds = mutableSetOf<String>()
+
+        init {
+            autoDownload.queued
+                .onEach { videoId -> emit(R.string.auto_download_queued, undo = QuickActionUndo.AutoDownload(videoId)) }
+                .launchIn(viewModelScope)
+        }
 
         fun loadSubscriptionState(channelId: String) {
             if (!observedChannelIds.add(channelId)) return

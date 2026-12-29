@@ -188,7 +188,13 @@ fun EnhancedMusicScreen(
                     .fillMaxSize()
                     .padding(paddingValues),
         ) {
-            val isInitialLoading = uiState.isLoading && uiState.trendingSongs.isEmpty() && uiState.dynamicSections.isEmpty()
+            val isInitialLoading =
+                uiState.isLoading &&
+                    uiState.trendingSongs.isEmpty() &&
+                    uiState.dynamicSections.isEmpty() &&
+                    uiState.forYouTracks.isEmpty() &&
+                    uiState.speedDialTracks.isEmpty() &&
+                    uiState.listenAgain.isEmpty()
 
             when {
                 isInitialLoading -> {

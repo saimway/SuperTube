@@ -105,12 +105,13 @@ internal class NeuroCoWatchStore(
     )
 
     private object CoWatchSerializer : Serializer<CoWatchIndex> {
+        private val json = Json { ignoreUnknownKeys = true }
         override val defaultValue: CoWatchIndex = CoWatchIndex()
 
         override suspend fun readFrom(input: InputStream): CoWatchIndex =
             try {
                 val text = input.bufferedReader().readText()
-                if (text.isBlank()) defaultValue else Json { ignoreUnknownKeys = true }.decodeFromString<CoWatchIndex>(text)
+                if (text.isBlank()) defaultValue else json.decodeFromString<CoWatchIndex>(text)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to read co-watch index", e)
                 defaultValue
@@ -120,7 +121,7 @@ internal class NeuroCoWatchStore(
             t: CoWatchIndex,
             output: OutputStream,
         ) {
-            output.write(Json.encodeToString(t).toByteArray())
+            output.write(json.encodeToString(t).toByteArray())
         }
     }
 

@@ -1,5 +1,6 @@
 package io.github.aedev.flow.data.lyrics
 
+import android.util.Log
 import android.util.Xml
 import org.w3c.dom.Element
 import org.w3c.dom.Node
@@ -62,7 +63,7 @@ object TTMLParser {
             findChild(root, "body")?.let { walkDom(it, result, offsetMs, null) }
             result.sorted()
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("TTMLParser", "Failed to parse TTML lyrics DOM", e)
             emptyList()
         }
     }
@@ -540,7 +541,7 @@ object TTMLParser {
                 eventType = parser.next()
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("TTMLParser", "Failed to parse TTML lyrics stream", e)
         }
         return result
     }

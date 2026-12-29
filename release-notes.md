@@ -1,3 +1,29 @@
+# SuperTube v4.5 — Movies & TV My List, Moods Browse Restoration & Deep Stability Pass
+
+SuperTube v4.5 introduces a persistent **My List** watchlist and pull-to-refresh for Movies & TV Shows, restores missing songs and full menu/Play All support on Music Moods & Genres browse pages, speeds up Music Home cold starts, and eliminates a wide sweep of crash hazards, thread-pool leaks, and per-call allocations across the codebase.
+
+## Highlights (v4.5)
+
+- **Movies & TV Shows — Persistent "My List" & Pull-to-Refresh**:
+  - Save or remove any movie or TV series with a tactile **My List / In My List** toggle on `MovieDetailScreen` and `TvDetailScreen`.
+  - Browse and manage saved titles from a dedicated Material 3 Expressive **My List** poster shelf on both the Movies and TV Shows tabs, complete with rating badges, item counts, one-tap removal, and clear-all confirmation.
+  - Added `FlowPullToRefreshBox` to both Movies and TV Shows feeds so you can refresh trending and catalog shelves anytime.
+
+- **Restored Moods & Genres Music Browse Pages + Instant Music Cold Start**:
+  - Fixed `YouTube.browse` / `BrowseResult.fromBrowseResponse` so Moods & Genres pages no longer silently drop songs (`musicTwoRowItemRenderer` songs, `musicResponsiveListItemRenderer` carousels, and `musicShelfRenderer` list shelves).
+  - Enabled **Play all** shelf actions and full song/collection overflow and long-press menus on `YouTubeBrowseScreen` (both mobile and TV routes).
+  - `EnhancedMusicScreen` now renders locally cached Speed dial, Song mixes, and Listen Again shelves immediately on cold start instead of stalling behind full-screen shimmer until network shelves finish.
+
+- **Crash Safety, Memory & Battery Hardening**:
+  - Fixed an off-by-one `IndexOutOfBoundsException` in `YouTube.library` (`tabs.size >= tabIndex`) and removed `!!` crash bombs across `YouTube.kt`, `LyricsHelper`, `LrcRedLyricsProvider`, `YouTubeRepository`, `MovieDetailScreen`, and `TvDetailScreen`.
+  - Hoisted repeated `Json { ... }` instantiations across `NeuroStorage`, `NeuroContentStore`, `NeuroCoWatchStore`, `NeuroCategoryStore`, `NeuroNeighbourStore`, `BlockedChannelNameStore`, and `DismissedVideoStore`.
+  - Reused shared lazy `OkHttpClient` instances in LAN Sync (`Pipes` and `LanSync`) to eliminate per-dial connection/thread-pool leaks.
+  - Migrated `FormatUtils` and `YouTubeRepository` off per-call `SimpleDateFormat` and inline `Regex` allocations to immutable `DateTimeFormatter` and precompiled patterns.
+  - Switched `ShortsScreen`, `ShortsReelPage`, `ShortsReelPageState`, and `ShortsReelEffects` to lifecycle-aware `collectAsStateWithLifecycle()`.
+  - Rethrew swallowed `CancellationException`s (`YouTubeBrowseViewModel`, `InnertubeMusicService`), replaced `e.printStackTrace()` with structured `Log.w` logging (`InnertubeMusicService`, `TTMLParser`, `EnhancedMusicPlayerManager`, `PictureInPictureHelper`), and hardened Kotlin `init`-order safety in `DownloadSettingsViewModel` and `QuickActionsViewModel`.
+
+---
+
 # SuperTube v4.4 — Music Redesign, Working Mood Tabs & Reliability Audit
 
 SuperTube v4.4 brings a refreshed, frictionless Material 3 Expressive **Music Home** experience, fixes the top mood/vibe tabs end-to-end, upgrades the music recommendation engine with slow-drift Song mixes and taste-adjacent discovery, and hardens efficiency and crash safety across the codebase.

@@ -59,6 +59,7 @@ internal class NeuroStorage(
         private val LEGACY_ONLY_KEYS = listOf("morning", "afternoon", "evening", "night", "longTerm")
 
         private val exportJson = Json { encodeDefaults = true }
+        private val readJson = Json { ignoreUnknownKeys = true }
 
         /** The schema [json] declares, or [LEGACY_SCHEMA_VERSION] when it has none. */
         internal fun declaredSchema(json: JsonObject): Int = json["schemaVersion"]?.jsonPrimitive?.intOrNull ?: LEGACY_SCHEMA_VERSION
@@ -183,8 +184,7 @@ internal class NeuroStorage(
                 if (text.isBlank()) {
                     defaultValue
                 } else {
-                    Json { ignoreUnknownKeys = true }
-                        .decodeFromString<SerializableBrain>(text)
+                    readJson.decodeFromString<SerializableBrain>(text)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to read brain", e)
@@ -195,11 +195,7 @@ internal class NeuroStorage(
             t: SerializableBrain,
             output: OutputStream,
         ) {
-            output.write(
-                Json { encodeDefaults = true }
-                    .encodeToString(t)
-                    .toByteArray(),
-            )
+            output.write(exportJson.encodeToString(t).toByteArray())
         }
     }
 
@@ -404,12 +400,11 @@ internal class NeuroStorage(
         withContext(Dispatchers.IO) {
             try {
                 val text = input.bufferedReader().readText()
-                val jsonParser = Json { ignoreUnknownKeys = true }
 
                 val imported =
-                    jsonParser
+                    readJson
                         .decodeFromString<SerializableBrain>(text)
-                val json = jsonParser.parseToJsonElement(text).jsonObject
+                val json = readJson.parseToJsonElement(text).jsonObject
 
                 val finalBrain =
                     if (isLegacyFormat(json)) {
@@ -472,7 +467,7 @@ internal class NeuroStorage(
         if (file.exists()) return@withContext
         runCatching {
             file.parentFile?.mkdirs()
-            file.writeText(Json { encodeDefaults = true }.encodeToString(brain.toSerializable()))
+            file.writeText(exportJson.encodeToString(brain.toSerializable()))
         }.onFailure { Log.e(TAG, "Could not keep the brain before migration $toSchema", it) }
     }
 
@@ -663,15 +658,13 @@ internal class NeuroStorage(
                 val text = file.readText()
                 if (text.isBlank()) continue
 
-                val data =
-                    Json { ignoreUnknownKeys = true }
-                        .decodeFromString<SerializableBrain>(text)
+                val data = readJson.decodeFromString<SerializableBrain>(text)
 
                 if (data.interactions > 0 ||
                     data.hasCompletedOnboarding ||
                     data.preferredTopics.isNotEmpty()
                 ) {
-                    val brain = data.toUserBrain().copy(schemaVersion = declaredSchema(Json.parseToJsonElement(text).jsonObject))
+                    val brain = data.toUserBrain().copy(schemaVersion = declaredSchema(readJson.parseToJsonElement(text).jsonObject))
                     Log.i(
                         TAG,
                         "Migrated $fileName " +

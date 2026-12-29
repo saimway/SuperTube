@@ -31,11 +31,14 @@ import io.github.aedev.flow.innertube.models.SongItem
 import io.github.aedev.flow.ui.components.currentGridThumbnailHeight
 import io.github.aedev.flow.ui.components.layout.flowBottomContentPadding
 import io.github.aedev.flow.ui.components.layout.topbar.FlowTopBar
+import io.github.aedev.flow.ui.components.music.header.MusicSectionAction
 import io.github.aedev.flow.ui.components.music.item.MusicCollectionCard
 import io.github.aedev.flow.ui.components.music.item.MusicItemDensity
 import io.github.aedev.flow.ui.components.music.item.MusicTrackItem
 import io.github.aedev.flow.ui.components.music.section.MusicShelf
 import io.github.aedev.flow.ui.components.music.section.MusicTrackShelf
+import io.github.aedev.flow.ui.components.music.sheet.LocalMusicMenus
+import io.github.aedev.flow.ui.components.music.sheet.toCollectionActionItem
 import io.github.aedev.flow.ui.components.shared.FlowEmptyState
 import io.github.aedev.flow.ui.components.shared.FlowErrorState
 import io.github.aedev.flow.ui.components.shared.ShimmerGridItem
@@ -57,9 +60,11 @@ fun YouTubeBrowseScreen(
     onAlbumClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
     onPlaylistClick: (String) -> Unit,
+    onPlayAll: ((List<SongItem>) -> Unit)? = null,
     viewModel: YouTubeBrowseViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val musicMenus = LocalMusicMenus.current
 
     Scaffold(
         topBar = {
@@ -126,19 +131,33 @@ fun YouTubeBrowseScreen(
 
                             if (section.items.all { it is SongItem }) {
                                 item(key = "songs_$sectionKey") {
+                                    val songs = section.items.filterIsInstance<SongItem>()
                                     val rowWidth = flowLaneItemWidth(maxWidth = BrowseRowMaxWidth, peek = BrowseRowPeek)
                                     MusicTrackShelf(
                                         title = section.title,
-                                        items = section.items.filterIsInstance<SongItem>(),
+                                        items = songs,
                                         key = { it.stableLazyKey("browse_grid_$sectionKey") },
+                                        action =
+                                            songs.firstOrNull()?.let { firstSong ->
+                                                MusicSectionAction.PlayAll {
+                                                    if (onPlayAll != null) {
+                                                        onPlayAll(songs)
+                                                    } else {
+                                                        onSongClick(firstSong)
+                                                    }
+                                                }
+                                            },
                                     ) { song, shape ->
+                                        val track = convertSongToMusicTrack(song)
                                         MusicTrackItem(
-                                            track = convertSongToMusicTrack(song),
+                                            track = track,
                                             density = MusicItemDensity.Compact,
-                                            showMenu = false,
+                                            showMenu = true,
                                             shape = shape,
                                             containerColor = MaterialTheme.colorScheme.surfaceContainer,
                                             onClick = { onSongClick(song) },
+                                            onLongClick = { musicMenus.openSong(track) },
+                                            onMenuClick = { musicMenus.openSong(track) },
                                             modifier = Modifier.width(rowWidth),
                                         )
                                     }
@@ -154,12 +173,15 @@ fun YouTubeBrowseScreen(
                                     ) { item ->
                                         when (item) {
                                             is SongItem -> {
+                                                val track = convertSongToMusicTrack(item)
                                                 MusicCollectionCard(
                                                     title = item.title,
                                                     subtitle = item.artists.joinToString { it.name },
                                                     thumbnailUrl = item.thumbnail,
                                                     thumbnailHeight = thumbnailHeight,
+                                                    mediaId = item.id,
                                                     onClick = { onSongClick(item) },
+                                                    onLongClick = { musicMenus.openSong(track) },
                                                 )
                                             }
 
@@ -170,6 +192,7 @@ fun YouTubeBrowseScreen(
                                                     thumbnailUrl = item.thumbnail,
                                                     thumbnailHeight = thumbnailHeight,
                                                     onClick = { onAlbumClick(item.id) },
+                                                    onLongClick = { item.toCollectionActionItem()?.let(musicMenus::openCollection) },
                                                 )
                                             }
 
@@ -191,6 +214,7 @@ fun YouTubeBrowseScreen(
                                                     thumbnailUrl = item.thumbnail,
                                                     thumbnailHeight = thumbnailHeight,
                                                     onClick = { onPlaylistClick(item.id) },
+                                                    onLongClick = { item.toCollectionActionItem()?.let(musicMenus::openCollection) },
                                                 )
                                             }
                                         }

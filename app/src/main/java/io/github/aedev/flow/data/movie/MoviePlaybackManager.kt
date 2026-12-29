@@ -2,6 +2,7 @@ package io.github.aedev.flow.data.movie
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -9,12 +10,28 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 @Serializable
 enum class MediaType {
     MOVIE,
     TV,
+}
+
+@Serializable
+data class SavedMediaItem(
+    val mediaId: Long,
+    val mediaType: MediaType,
+    val title: String,
+    val posterUrl: String? = null,
+    val backdropUrl: String? = null,
+    val releaseYear: String = "",
+    val voteAverage: Double = 0.0,
+    val addedAt: Long = System.currentTimeMillis(),
+) {
+    val ratingFormatted: String
+        get() = if (voteAverage > 0.0) String.format(Locale.US, "%.1f", voteAverage) else ""
 }
 
 data class MoviePlaybackRecord(
@@ -95,12 +112,24 @@ object MoviePlaybackManager {
     private const val KEY_RECENT_TV = "recent_tv_json"
     private const val MAX_RECENT_ITEMS = 20
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    // Watchlist ("My List") Shelves Keys
+    private const val KEY_WATCHLIST_MOVIES = "watchlist_movies_json"
+    private const val KEY_WATCHLIST_TV = "watchlist_tv_json"
+    internal const val MAX_WATCHLIST_ITEMS = 100
+
+    private val json =
+        Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+        }
 
     private val movieCache = ConcurrentHashMap<Long, MoviePlaybackRecord>()
     private val tvCache = ConcurrentHashMap<String, MoviePlaybackRecord>()
+
     @Volatile
     private var lastWatchedCache: LastWatchedMedia? = null
+
+    @Volatile
     private var prefs: SharedPreferences? = null
 
     private val _lastWatchedFlow = MutableStateFlow<LastWatchedMedia?>(null)
@@ -112,14 +141,27 @@ object MoviePlaybackManager {
     private val _recentTvFlow = MutableStateFlow<List<LastWatchedMedia>>(emptyList())
     val recentTvFlow: StateFlow<List<LastWatchedMedia>> = _recentTvFlow.asStateFlow()
 
-    private fun tvKey(tvId: Long, season: Int, episode: Int): String = "${tvId}_s${season}_e$episode"
+    private val _watchlistMoviesFlow = MutableStateFlow<List<SavedMediaItem>>(emptyList())
+    val watchlistMoviesFlow: StateFlow<List<SavedMediaItem>> = _watchlistMoviesFlow.asStateFlow()
 
+    private val _watchlistTvFlow = MutableStateFlow<List<SavedMediaItem>>(emptyList())
+    val watchlistTvFlow: StateFlow<List<SavedMediaItem>> = _watchlistTvFlow.asStateFlow()
+
+    private fun tvKey(
+        tvId: Long,
+        season: Int,
+        episode: Int,
+    ): String = "${tvId}_s${season}_e$episode"
+
+    @Synchronized
     fun init(context: Context) {
         if (prefs == null) {
             prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             _lastWatchedFlow.value = getLastWatched()
             _recentMoviesFlow.value = loadRecentMedia(KEY_RECENT_MOVIES)
             _recentTvFlow.value = loadRecentMedia(KEY_RECENT_TV)
+            _watchlistMoviesFlow.value = loadWatchlist(KEY_WATCHLIST_MOVIES)
+            _watchlistTvFlow.value = loadWatchlist(KEY_WATCHLIST_TV)
         }
     }
 
@@ -131,11 +173,113 @@ object MoviePlaybackManager {
         }.getOrElse { emptyList() }
     }
 
-    private fun saveRecentMediaList(key: String, list: List<LastWatchedMedia>) {
+    private fun saveRecentMediaList(
+        key: String,
+        list: List<LastWatchedMedia>,
+    ) {
         val serialized = json.encodeToString(list)
         prefs?.edit {
             putString(key, serialized)
         }
+    }
+
+    private fun loadWatchlist(key: String): List<SavedMediaItem> {
+        val p = prefs ?: return emptyList()
+        val rawJson = p.getString(key, null) ?: return emptyList()
+        return runCatching {
+            json.decodeFromString<List<SavedMediaItem>>(rawJson)
+        }.getOrElse { emptyList() }
+    }
+
+    private fun saveWatchlist(
+        key: String,
+        list: List<SavedMediaItem>,
+    ) {
+        val serialized = json.encodeToString(list)
+        prefs?.edit {
+            putString(key, serialized)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Watchlist ("My List")
+    // -------------------------------------------------------------------------
+
+    fun isInWatchlist(
+        mediaId: Long,
+        mediaType: MediaType,
+    ): Boolean {
+        if (mediaId <= 0L) return false
+        val list = if (mediaType == MediaType.MOVIE) _watchlistMoviesFlow.value else _watchlistTvFlow.value
+        return list.any { it.mediaId == mediaId }
+    }
+
+    /**
+     * Toggles [item] in the user's watchlist and returns `true` if it is now saved, or `false` if removed.
+     */
+    @Synchronized
+    fun toggleWatchlist(item: SavedMediaItem): Boolean {
+        if (item.mediaId <= 0L) return false
+        val flow = if (item.mediaType == MediaType.MOVIE) _watchlistMoviesFlow else _watchlistTvFlow
+        val key = if (item.mediaType == MediaType.MOVIE) KEY_WATCHLIST_MOVIES else KEY_WATCHLIST_TV
+        val (updated, saved) = toggleWatchlistItems(flow.value, item)
+        flow.value = updated
+        saveWatchlist(key, updated)
+        return saved
+    }
+
+    @Synchronized
+    fun removeFromWatchlist(
+        mediaId: Long,
+        mediaType: MediaType,
+    ) {
+        if (mediaId <= 0L) return
+        val flow = if (mediaType == MediaType.MOVIE) _watchlistMoviesFlow else _watchlistTvFlow
+        val key = if (mediaType == MediaType.MOVIE) KEY_WATCHLIST_MOVIES else KEY_WATCHLIST_TV
+        val updated = flow.value.filterNot { it.mediaId == mediaId }
+        if (updated.size != flow.value.size) {
+            flow.value = updated
+            saveWatchlist(key, updated)
+        }
+    }
+
+    @Synchronized
+    fun clearMovieWatchlist() {
+        _watchlistMoviesFlow.value = emptyList()
+        prefs?.edit { remove(KEY_WATCHLIST_MOVIES) }
+    }
+
+    @Synchronized
+    fun clearTvWatchlist() {
+        _watchlistTvFlow.value = emptyList()
+        prefs?.edit { remove(KEY_WATCHLIST_TV) }
+    }
+
+    internal fun toggleWatchlistItems(
+        current: List<SavedMediaItem>,
+        item: SavedMediaItem,
+        maxItems: Int = MAX_WATCHLIST_ITEMS,
+    ): Pair<List<SavedMediaItem>, Boolean> {
+        val exists = current.any { it.mediaId == item.mediaId }
+        return if (exists) {
+            current.filterNot { it.mediaId == item.mediaId } to false
+        } else {
+            val next =
+                buildList(minOf(current.size + 1, maxItems)) {
+                    add(item)
+                    for (existing in current) {
+                        if (size >= maxItems) break
+                        if (existing.mediaId != item.mediaId) add(existing)
+                    }
+                }
+            next to true
+        }
+    }
+
+    @VisibleForTesting
+    internal fun resetWatchlistForTest() {
+        _watchlistMoviesFlow.value = emptyList()
+        _watchlistTvFlow.value = emptyList()
     }
 
     // -------------------------------------------------------------------------
@@ -171,11 +315,12 @@ object MoviePlaybackManager {
         if (mediaId <= 0L) return null
 
         val typeStr = p.getString(KEY_LAST_MEDIA_TYPE, MediaType.MOVIE.name) ?: MediaType.MOVIE.name
-        val mediaType = try {
-            MediaType.valueOf(typeStr)
-        } catch (_: Exception) {
-            MediaType.MOVIE
-        }
+        val mediaType =
+            try {
+                MediaType.valueOf(typeStr)
+            } catch (_: Exception) {
+                MediaType.MOVIE
+            }
 
         val title = p.getString(KEY_LAST_TITLE, "") ?: ""
         val poster = p.getString(KEY_LAST_POSTER, null)
@@ -188,20 +333,21 @@ object MoviePlaybackManager {
         val dur = p.getLong(KEY_LAST_DUR, 0L)
         val time = p.getLong(KEY_LAST_TIME, 0L)
 
-        val record = LastWatchedMedia(
-            mediaId = mediaId,
-            mediaType = mediaType,
-            title = title,
-            posterUrl = poster,
-            backdropUrl = backdrop,
-            seasonNumber = season,
-            episodeNumber = episode,
-            episodeTitle = epTitle,
-            serverId = server,
-            positionSeconds = pos,
-            durationSeconds = dur,
-            timestamp = time,
-        )
+        val record =
+            LastWatchedMedia(
+                mediaId = mediaId,
+                mediaType = mediaType,
+                title = title,
+                posterUrl = poster,
+                backdropUrl = backdrop,
+                seasonNumber = season,
+                episodeNumber = episode,
+                episodeTitle = epTitle,
+                serverId = server,
+                positionSeconds = pos,
+                durationSeconds = dur,
+                timestamp = time,
+            )
         lastWatchedCache = record
         return record
     }
@@ -239,12 +385,13 @@ object MoviePlaybackManager {
         backdropUrl: String? = null,
     ) {
         if (movieId <= 0L || positionSeconds < 0) return
-        val record = MoviePlaybackRecord(
-            movieId = movieId,
-            serverId = serverId,
-            positionSeconds = positionSeconds,
-            durationSeconds = durationSeconds,
-        )
+        val record =
+            MoviePlaybackRecord(
+                movieId = movieId,
+                serverId = serverId,
+                positionSeconds = positionSeconds,
+                durationSeconds = durationSeconds,
+            )
         movieCache[movieId] = record
 
         prefs?.edit {
@@ -256,26 +403,28 @@ object MoviePlaybackManager {
 
         // Update last watched record
         val existingLast = lastWatchedCache
-        val effectiveTitle = if (title.isNotBlank()) {
-            title
-        } else if (existingLast?.mediaId == movieId && existingLast.mediaType == MediaType.MOVIE) {
-            existingLast.title
-        } else {
-            ""
-        }
+        val effectiveTitle =
+            if (title.isNotBlank()) {
+                title
+            } else if (existingLast?.mediaId == movieId && existingLast.mediaType == MediaType.MOVIE) {
+                existingLast.title
+            } else {
+                ""
+            }
 
         if (effectiveTitle.isNotBlank() || existingLast?.mediaId == movieId) {
-            val recordItem = LastWatchedMedia(
-                mediaId = movieId,
-                mediaType = MediaType.MOVIE,
-                title = effectiveTitle,
-                posterUrl = posterUrl ?: existingLast?.posterUrl,
-                backdropUrl = backdropUrl ?: existingLast?.backdropUrl,
-                serverId = serverId,
-                positionSeconds = positionSeconds,
-                durationSeconds = durationSeconds,
-                timestamp = record.timestamp,
-            )
+            val recordItem =
+                LastWatchedMedia(
+                    mediaId = movieId,
+                    mediaType = MediaType.MOVIE,
+                    title = effectiveTitle,
+                    posterUrl = posterUrl ?: existingLast?.posterUrl,
+                    backdropUrl = backdropUrl ?: existingLast?.backdropUrl,
+                    serverId = serverId,
+                    positionSeconds = positionSeconds,
+                    durationSeconds = durationSeconds,
+                    timestamp = record.timestamp,
+                )
             saveLastWatched(recordItem)
 
             val currentRecent = _recentMoviesFlow.value.toMutableList()
@@ -346,12 +495,13 @@ object MoviePlaybackManager {
     ) {
         if (tvId <= 0L || positionSeconds < 0) return
         val key = tvKey(tvId, seasonNumber, episodeNumber)
-        val record = MoviePlaybackRecord(
-            movieId = tvId,
-            serverId = serverId,
-            positionSeconds = positionSeconds,
-            durationSeconds = durationSeconds,
-        )
+        val record =
+            MoviePlaybackRecord(
+                movieId = tvId,
+                serverId = serverId,
+                positionSeconds = positionSeconds,
+                durationSeconds = durationSeconds,
+            )
         tvCache[key] = record
 
         prefs?.edit {
@@ -362,28 +512,30 @@ object MoviePlaybackManager {
         }
 
         val existingLast = lastWatchedCache
-        val effectiveTitle = if (title.isNotBlank()) {
-            title
-        } else if (existingLast?.mediaId == tvId && existingLast.mediaType == MediaType.TV) {
-            existingLast.title
-        } else {
-            ""
-        }
+        val effectiveTitle =
+            if (title.isNotBlank()) {
+                title
+            } else if (existingLast?.mediaId == tvId && existingLast.mediaType == MediaType.TV) {
+                existingLast.title
+            } else {
+                ""
+            }
 
-        val recordItem = LastWatchedMedia(
-            mediaId = tvId,
-            mediaType = MediaType.TV,
-            title = effectiveTitle,
-            posterUrl = posterUrl ?: existingLast?.posterUrl,
-            backdropUrl = backdropUrl ?: existingLast?.backdropUrl,
-            seasonNumber = seasonNumber,
-            episodeNumber = episodeNumber,
-            episodeTitle = episodeTitle,
-            serverId = serverId,
-            positionSeconds = positionSeconds,
-            durationSeconds = durationSeconds,
-            timestamp = record.timestamp,
-        )
+        val recordItem =
+            LastWatchedMedia(
+                mediaId = tvId,
+                mediaType = MediaType.TV,
+                title = effectiveTitle,
+                posterUrl = posterUrl ?: existingLast?.posterUrl,
+                backdropUrl = backdropUrl ?: existingLast?.backdropUrl,
+                seasonNumber = seasonNumber,
+                episodeNumber = episodeNumber,
+                episodeTitle = episodeTitle,
+                serverId = serverId,
+                positionSeconds = positionSeconds,
+                durationSeconds = durationSeconds,
+                timestamp = record.timestamp,
+            )
         saveLastWatched(recordItem)
 
         if (effectiveTitle.isNotBlank() || posterUrl != null) {
@@ -396,7 +548,11 @@ object MoviePlaybackManager {
         }
     }
 
-    fun getTvProgress(tvId: Long, seasonNumber: Int, episodeNumber: Int): MoviePlaybackRecord? {
+    fun getTvProgress(
+        tvId: Long,
+        seasonNumber: Int,
+        episodeNumber: Int,
+    ): MoviePlaybackRecord? {
         if (tvId <= 0L) return null
         val key = tvKey(tvId, seasonNumber, episodeNumber)
         tvCache[key]?.let { return it }
@@ -415,13 +571,22 @@ object MoviePlaybackManager {
         return record
     }
 
-    fun getSavedTvServer(tvId: Long, seasonNumber: Int, episodeNumber: Int): MovieServer {
-        val srvId = getTvProgress(tvId, seasonNumber, episodeNumber)?.serverId
-            ?: prefs?.getString(KEY_PREFIX_TV_SRV + tvKey(tvId, seasonNumber, episodeNumber), null)
+    fun getSavedTvServer(
+        tvId: Long,
+        seasonNumber: Int,
+        episodeNumber: Int,
+    ): MovieServer {
+        val srvId =
+            getTvProgress(tvId, seasonNumber, episodeNumber)?.serverId
+                ?: prefs?.getString(KEY_PREFIX_TV_SRV + tvKey(tvId, seasonNumber, episodeNumber), null)
         return MovieServer.findById(srvId)
     }
 
-    fun clearTvProgress(tvId: Long, seasonNumber: Int, episodeNumber: Int) {
+    fun clearTvProgress(
+        tvId: Long,
+        seasonNumber: Int,
+        episodeNumber: Int,
+    ) {
         val key = tvKey(tvId, seasonNumber, episodeNumber)
         tvCache.remove(key)
         prefs?.edit {

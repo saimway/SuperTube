@@ -241,6 +241,17 @@ internal fun NavGraphBuilder.musicRoutes(
             onPlaylistClick = { playlistId ->
                 mediaNavigator.openMusicPlaylist(playlistId)
             },
+            onPlayAll = { songs ->
+                val tracks =
+                    songs.map {
+                        io.github.aedev.flow.ui.screens.music
+                            .convertSongToMusicTrack(it)
+                    }
+                tracks.firstOrNull()?.let { first ->
+                    musicPlayerViewModel.loadAndPlayTrack(first, tracks)
+                    onMusicStarted()
+                }
+            },
         )
     }
 

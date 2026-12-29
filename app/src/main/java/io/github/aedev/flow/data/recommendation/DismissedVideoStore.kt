@@ -72,12 +72,13 @@ class DismissedVideoStore(
     }
 
     object IndexSerializer : Serializer<DismissedVideoIndex> {
+        private val json = Json { ignoreUnknownKeys = true }
         override val defaultValue: DismissedVideoIndex = DismissedVideoIndex()
 
         override suspend fun readFrom(input: InputStream): DismissedVideoIndex =
             try {
                 val text = input.bufferedReader().readText()
-                if (text.isBlank()) defaultValue else Json { ignoreUnknownKeys = true }.decodeFromString<DismissedVideoIndex>(text)
+                if (text.isBlank()) defaultValue else json.decodeFromString<DismissedVideoIndex>(text)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to read dismissed videos", e)
                 defaultValue
@@ -88,7 +89,7 @@ class DismissedVideoStore(
             output: OutputStream,
         ) {
             withContext(Dispatchers.IO) {
-                output.write(Json.encodeToString(t).toByteArray())
+                output.write(json.encodeToString(t).toByteArray())
             }
         }
     }
@@ -145,8 +146,7 @@ class DismissedVideoStore(
             .catch { e ->
                 Log.e(TAG, "Error observing dismissed videos", e)
                 emit(DismissedVideoIndex())
-            }
-            .map { index ->
+            }.map { index ->
                 index.records.values.sortedByDescending { it.dismissedAt }
             }
 

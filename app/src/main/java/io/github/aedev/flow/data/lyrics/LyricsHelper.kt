@@ -274,8 +274,8 @@ class LyricsHelper
                 }
             if (validTimingLines < minOf(2, wordLines.size)) return false
 
-            val firstWordMs = wordLines.minOf { it.words!!.first().startTime }
-            val lastWordMs = wordLines.maxOf { it.words!!.last().endTime }
+            val firstWordMs = wordLines.mapNotNull { it.words?.firstOrNull()?.startTime }.minOrNull() ?: return false
+            val lastWordMs = wordLines.mapNotNull { it.words?.lastOrNull()?.endTime }.maxOrNull() ?: return false
             if (lineCount > 5 && lastWordMs - firstWordMs < 10_000L) return false
 
             return true

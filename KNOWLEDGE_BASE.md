@@ -11,7 +11,7 @@
 * **Project:** SuperTube (formerly Flow) — An Android video & music player with Netflix-style movies, YouTube client, local media, lyrics, sync, and hybrid client-side recommendation engine (`FlowNeuroEngine` + `MusicBrainEngine`).
 * **Flavors:** `github` (in-app updater enabled) and `foss` (no updater).
 * **Package Name / Application ID:** `io.github.aedev.flow` / `com.supertube`
-* **Current Version:** `4.4` (`versionCode = 35`, `versionName = "4.4"`)
+* **Current Version:** `4.5` (`versionCode = 36`, `versionName = "4.5"`)
 * **Repository:** `saimway/SuperTube` (`origin/main`)
 
 ### Build & Verification Environments (Termux vs. Linux VM / CI)
@@ -156,3 +156,27 @@ flowchart TD
 * **Lifecycle-aware UI collection:** `EnhancedMusicScreen`, `ArtistRoute`, `ArtistItemsScreen`, `MoodsAndGenresScreen`, `MusicSearchScreen`, `MusicSearchBody`, and `YouTubeBrowseScreen` use `collectAsStateWithLifecycle()`.
 * **Coroutine cancellation hygiene:** `MusicRecommendationAlgorithm` and `SponsorBlockRepository` rethrow `CancellationException` and log warnings via `Log.w` instead of `e.printStackTrace()`.
 * **Precompiled regexes & null safety:** Hot-path regexes in `LyricsUtils` and `LyricsMatching` are hoisted to `private val` constants; `!!` crash bombs removed from `YouTube.home`, `ChannelMemory`, `ShortsFeedOrdering`, `HomeFeedMixer`, and `HomeSearchPages`.
+
+---
+
+## 8. v4.5 Architecture, Features & Stability Updates
+
+### Movies & TV Shows — Persistent "My List" & Pull-to-Refresh
+* **`MoviePlaybackManager` Watchlist Persistence (Zero Room Schema Changes):** Added `SavedMediaItem`, reactive `watchlistMoviesFlow` / `watchlistTvFlow` `StateFlow`s, synchronized `init()`, and `isInWatchlist`, `toggleWatchlist`, `removeFromWatchlist`, `clearMovieWatchlist`, and `clearTvWatchlist` backed by `SharedPreferences` JSON (`watchlist_movies_json`, `watchlist_tv_json`, capped at 100 items newest-first).
+* **M3 Expressive UI (`WatchlistShelfRow.kt`, `MoviesScreen.kt`, `MovieDetailScreen.kt`, `TvDetailScreen.kt`):**
+  * `WatchlistShelfRow` renders a 2:3 poster shelf with count pill, rating chip, one-tap removal, and clear-all confirmation on both the Movies and TV Shows tabs.
+  * `MovieDetailScreen` and `TvDetailScreen` include tactile **My List / In My List** toggle buttons with haptic feedback, safe null-handling (no `detail!!` / `savedRecord!!`), and localized resume strings.
+  * `MoviesScreen` wraps both Movies and TV Shows feeds in `FlowPullToRefreshBox`.
+
+### Moods & Genres Browse Restoration + Instant Music Cold Start
+* **`BrowseResult.fromBrowseResponse`** (in `innertube/pages/BrowseResult.kt`) parses `gridRenderer` items (including `isSong` via `HomePage.Section.fromMusicTwoRowItemRenderer` and playlist fallback), `musicCarouselShelfRenderer` (both `musicTwoRowItemRenderer` and `musicResponsiveListItemRenderer`), and `musicShelfRenderer` list shelves.
+* **`YouTubeBrowseScreen`** (and mobile/TV routes in `MusicNavigation.kt` & `TvMusicRoutes.kt`) wires `LocalMusicMenus` for song/collection overflow & long-press menus and adds `MusicSectionAction.PlayAll` on song-only shelves. `YouTubeBrowseViewModel` rethrows `CancellationException`.
+* **`EnhancedMusicScreen`** checks `forYouTracks`, `speedDialTracks`, and `listenAgain` in `isInitialLoading` so locally available shelves render immediately on cold start without blocking on network shimmer.
+
+### Deep Efficiency, Thread-Safety & Crash Hardening
+* **`YouTube.kt`:** Fixed off-by-one `IndexOutOfBoundsException` in `library()` (`tabs.size >= tabIndex` → `tabs?.getOrNull(tabIndex)` via unit-testable `parseLibraryResponse`) and eliminated remaining `!!` crash bombs across `album`, `albumSongs`, `artistItemsContinuation`, `playlist`, `moodAndGenres`, `library`, `libraryContinuation`, `libraryRecentActivity`, `uploadCustomThumbnailLink`, `next`, `transcript`, and `accountInfo`.
+* **Hoisted `Json` Serializers:** Eliminated per-call `Json { ... }` allocations in `NeuroStorage`, `NeuroContentStore`, `NeuroCoWatchStore`, `NeuroCategoryStore`, `NeuroNeighbourStore`, `BlockedChannelNameStore`, and `DismissedVideoStore`.
+* **LAN Sync `OkHttpClient` Reuse:** Shared lazy `OkHttpClient` instances in `sync2/linking/Pipes.kt` and `sync2/lan/LanSync.kt`.
+* **Date & Regex Hygiene:** Migrated `FormatUtils` and `YouTubeRepository` off per-call `SimpleDateFormat` & inline `Regex` to immutable `DateTimeFormatter` and precompiled `RELATIVE_TIME_REGEX`.
+* **Lifecycle, Cancellation & Init-Order:** Switched `ShortsScreen`, `ShortsReelPage`, `ShortsReelPageState`, and `ShortsReelEffects` to `collectAsStateWithLifecycle()`; removed `!!` in `LyricsHelper` and `LrcRedLyricsProvider`; replaced `e.printStackTrace()` with `Log.w` (and `CancellationException` rethrow / interrupt restoration) in `InnertubeMusicService`, `TTMLParser`, `EnhancedMusicPlayerManager`, and `PictureInPictureHelper`; moved post-`init` properties above `init {}` in `DownloadSettingsViewModel` and `QuickActionsViewModel`.
+

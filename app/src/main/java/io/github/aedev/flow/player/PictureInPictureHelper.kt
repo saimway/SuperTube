@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import android.util.Log
 import android.util.Rational
 import androidx.annotation.RequiresApi
 import io.github.aedev.flow.MainActivity
@@ -185,7 +186,7 @@ object PictureInPictureHelper {
                 )
             activity.enterPictureInPictureMode(params)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("PictureInPictureHelper", "Failed to enter picture-in-picture mode", e)
             false
         }
     }
